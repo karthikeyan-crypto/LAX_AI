@@ -16,5 +16,5 @@ venv/
 *.sqlite3-shm
 *.sqlite3-wal
 *.npy
+*.npz
 *.pkl
-

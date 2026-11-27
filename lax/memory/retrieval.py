@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from lax.brain.emotion import wordpiece_tokenize
 from lax.core.config import LaxConfig
 from lax.memory.db import MemoryDatabase, MemoryRecord
 
@@ -19,12 +20,13 @@ except ImportError:
 
 
 class OptionalOnnxEmbedder:
-    """Lightweight int8 MiniLM ONNX sentence embedder using onnxruntime and numpy (no PyTorch)."""
+    """Lightweight int8 MiniLM ONNX sentence embedder using onnxruntime, WordPiece tokenization, and numpy (no PyTorch)."""
 
     def __init__(self, model_path: Path, vocab_path: Path) -> None:
         self.available: bool = False
         self._session: Any = None
         self._vocab: dict[str, int] = {}
+        self._anchor_cache: dict[str, np.ndarray] = {}
 
         if ort is None or not model_path.is_file() or not vocab_path.is_file():
             return
@@ -47,16 +49,11 @@ class OptionalOnnxEmbedder:
             self.available = False
 
     def encode(self, text: str, max_len: int = 64) -> np.ndarray | None:
-        """Tokenize with WordPiece vocab and compute normalized float32 embedding vector."""
+        """Tokenize with greedy BERT WordPiece vocab and compute normalized float32 embedding vector."""
         if not self.available or self._session is None:
             return None
 
-        cls_id = self._vocab.get("[CLS]", 101)
-        sep_id = self._vocab.get("[SEP]", 102)
-        unk_id = self._vocab.get("[UNK]", 100)
-
-        words = text.lower().split()[: max_len - 2]
-        token_ids = [cls_id] + [self._vocab.get(w, unk_id) for w in words] + [sep_id]
+        token_ids = wordpiece_tokenize(text, self._vocab, max_len=max_len)
         seq_len = len(token_ids)
 
         input_ids = np.array([token_ids], dtype=np.int64)
@@ -81,6 +78,26 @@ class OptionalOnnxEmbedder:
             return vec
         except Exception:
             return None
+
+    def max_cosine_similarity(self, text: str, anchor_phrases: tuple[str, ...]) -> float:
+        """Return the highest cosine similarity between text and a tuple of anchor phrases (0.0 if model absent)."""
+        if not self.available:
+            return 0.0
+        q_vec = self.encode(text)
+        if q_vec is None:
+            return 0.0
+        best = 0.0
+        for phrase in anchor_phrases:
+            a_vec = self._anchor_cache.get(phrase)
+            if a_vec is None:
+                a_vec = self.encode(phrase)
+                if a_vec is not None:
+                    self._anchor_cache[phrase] = a_vec
+            if a_vec is not None and a_vec.shape == q_vec.shape:
+                sim = float(np.dot(q_vec, a_vec))
+                if sim > best:
+                    best = sim
+        return best
 
 
 class MemoryRetriever:

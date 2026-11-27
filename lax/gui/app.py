@@ -1,4 +1,4 @@
-"""Desktop Tkinter GUI for LAX: Animated Avatar, Voice Activity Indicator, Chat History, Mic Controls, Settings & Memory Inspector."""
+"""Desktop Tkinter GUI for LAX: Animated Avatar, Voice Activity Level Meter, Live Streaming ASR Preview, Chat History, Mic Controls, Settings & Memory Inspector."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ from lax.memory.db import MemoryDatabase
 
 
 class LaxDesktopApp:
-    """Main Tkinter desktop application running in the GUI process."""
+    """Main Tkinter desktop application running in the main process."""
 
     def __init__(self, config: LaxConfig, bus: IpcBus) -> None:
         self.config = config
         self.bus = bus
         self.memory_db = MemoryDatabase(config)
+        self.owner_label: str = str(self.config.get("persona", "owner_label", "Owner"))
 
         self.root = tk.Tk()
         self.root.title(str(self.config.get("gui", "window_title", "LAX — Personal AI Companion")))
@@ -32,7 +33,9 @@ class LaxDesktopApp:
         self.headphone_var = tk.BooleanVar(value=bool(self.config.get("audio", "headphone_mode", False)))
         self.possessive_var = tk.BooleanVar(value=bool(self.config.get("persona", "mild_possessiveness", True)))
         self.state_text_var = tk.StringVar(value="STATE: IDLE")
-        self.emotion_text_var = tk.StringVar(value="Mood: Playful | Signal: Neutral")
+        self.partial_asr_var = tk.StringVar(value="Voice Input: Waiting for 'Hey LAX'...")
+        default_mood = str(self.config.get("persona", "default_mood", "playful")).title()
+        self.emotion_text_var = tk.StringVar(value=f"Mood: {default_mood} | Signal: Neutral")
         self.ram_text_var = tk.StringVar(value="RAM: Monitoring...")
 
         self._build_layout()
@@ -52,24 +55,61 @@ class LaxDesktopApp:
         self.canvas = tk.Canvas(
             left_frame,
             width=320,
-            height=380,
+            height=360,
             bg="#0f172a",
             highlightthickness=1,
             highlightbackground="#334155",
         )
-        self.canvas.pack(pady=(0, 10))
-        self._canvas_img_id = self.canvas.create_image(160, 190, anchor=tk.CENTER)
+        self.canvas.pack(pady=(0, 8))
+        self._canvas_img_id = self.canvas.create_image(160, 180, anchor=tk.CENTER)
+        self._canvas_notice_id = self.canvas.create_text(
+            160,
+            180,
+            text=(
+                "Place approved layered PNG art in:\n"
+                "lax/gui/assets/\n\n"
+                "body.png, eyes_open.png, eyes_closed.png,\n"
+                "mouth_smile.png, mouth_open.png,\n"
+                "mouth_neutral.png, blush_overlay.png"
+            ),
+            fill="#64748b",
+            font=("Segoe UI", 9),
+            justify=tk.CENTER,
+            state=tk.HIDDEN if self.avatar.assets_available else tk.NORMAL,
+        )
 
-        # Voice Activity Indicator Bar
+        # State Header + Graphical Voice Activity Level Meter
         self.vad_label = tk.Label(
             left_frame,
             textvariable=self.state_text_var,
             bg="#0f172a",
             fg="#38bdf8",
             font=("Segoe UI", 10, "bold"),
-            pady=6,
+            pady=4,
         )
-        self.vad_label.pack(fill=tk.X, pady=(0, 6))
+        self.vad_label.pack(fill=tk.X, pady=(0, 4))
+
+        vad_meter_frame = tk.Frame(left_frame, bg="#0f172a", padx=6, pady=4)
+        vad_meter_frame.pack(fill=tk.X, pady=(0, 6))
+
+        tk.Label(
+            vad_meter_frame,
+            text="MIC VAD",
+            bg="#0f172a",
+            fg="#94a3b8",
+            font=("Consolas", 8, "bold"),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        self.vad_meter_canvas = tk.Canvas(
+            vad_meter_frame,
+            width=235,
+            height=12,
+            bg="#1e293b",
+            highlightthickness=1,
+            highlightbackground="#334155",
+        )
+        self.vad_meter_canvas.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._vad_bar_id = self.vad_meter_canvas.create_rectangle(0, 0, 0, 12, fill="#38bdf8", width=0)
 
         self.emotion_label = tk.Label(
             left_frame,
@@ -78,14 +118,14 @@ class LaxDesktopApp:
             fg="#cbd5e1",
             font=("Segoe UI", 9),
         )
-        self.emotion_label.pack(fill=tk.X, pady=(0, 6))
+        self.emotion_label.pack(fill=tk.X, pady=(0, 4))
 
         # Enrollment Status Notice (Fail-Closed Visibility)
         emb_path = self.config.resolve_path(
             self.config.get("speaker", "embedding_path", "data/speaker/owner_embedding.npy")
         )
         spk_model = self.config.resolve_path(
-            self.config.get("speaker", "model_path", "models/sherpa/wespeaker_en_voxceleb_cam++.onnx")
+            self.config.get("speaker", "model_path", "models/sherpa/wespeaker_en_voxceleb_CAM++.onnx")
         )
         spk_enabled = bool(self.config.get("speaker", "enabled", True))
         if spk_enabled and (not emb_path.is_file() or not spk_model.is_file()):
@@ -105,7 +145,7 @@ class LaxDesktopApp:
             wraplength=310,
             pady=4,
         )
-        self.speaker_status_label.pack(fill=tk.X, pady=(0, 8))
+        self.speaker_status_label.pack(fill=tk.X, pady=(0, 6))
 
         # Microphone & Settings Toggles
         ctrl_frame = tk.LabelFrame(
@@ -115,9 +155,9 @@ class LaxDesktopApp:
             fg="#94a3b8",
             font=("Segoe UI", 9, "bold"),
             padx=8,
-            pady=8,
+            pady=6,
         )
-        ctrl_frame.pack(fill=tk.X, pady=(0, 8))
+        ctrl_frame.pack(fill=tk.X, pady=(0, 6))
 
         tk.Checkbutton(
             ctrl_frame,
@@ -183,10 +223,23 @@ class LaxDesktopApp:
             pady=12,
             relief=tk.FLAT,
         )
-        self.chat_box.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        self.chat_box.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
         self.chat_box.tag_config("owner", foreground="#38bdf8", font=("Segoe UI", 10, "bold"))
         self.chat_box.tag_config("lax", foreground="#f472b6", font=("Segoe UI", 10, "bold"))
         self.chat_box.tag_config("system", foreground="#94a3b8", font=("Segoe UI", 9, "italic"))
+
+        # Live streaming ASR partial caption bar
+        self.partial_asr_label = tk.Label(
+            chat_tab,
+            textvariable=self.partial_asr_var,
+            bg="#1e293b",
+            fg="#38bdf8",
+            font=("Segoe UI", 9, "italic"),
+            anchor=tk.W,
+            padx=10,
+            pady=4,
+        )
+        self.partial_asr_label.pack(fill=tk.X, pady=(0, 8))
 
         input_row = tk.Frame(chat_tab, bg="#0f172a")
         input_row.pack(fill=tk.X)
@@ -288,6 +341,14 @@ class LaxDesktopApp:
             pady=5,
         ).pack(side=tk.RIGHT)
 
+    def _update_vad_meter(self, rms: float, speech_active: bool) -> None:
+        """Render real-time microphone RMS bar and speech activity color in the Voice Activity Indicator."""
+        scaled = min(1.0, max(0.0, rms * 8.0))
+        bar_width = int(round(scaled * 235))
+        bar_color = "#34d399" if speech_active else "#38bdf8"
+        self.vad_meter_canvas.coords(self._vad_bar_id, 0, 0, bar_width, 12)
+        self.vad_meter_canvas.itemconfig(self._vad_bar_id, fill=bar_color)
+
     def _append_chat(self, speaker: str, text: str, tag: str) -> None:
         self.chat_box.configure(state=tk.NORMAL)
         self.chat_box.insert(tk.END, f"{speaker}: ", tag)
@@ -300,7 +361,7 @@ class LaxDesktopApp:
         if not text:
             return
         self.entry.delete(0, tk.END)
-        self._append_chat("You", text, "owner")
+        self._append_chat(self.owner_label, text, "owner")
         self.bus.safe_put(
             self.bus.brain_queue,
             IpcMessage(
@@ -362,8 +423,12 @@ class LaxDesktopApp:
 
     def _tick_avatar(self) -> None:
         photo, y_offset = self.avatar.get_current_frame()
-        self.canvas.itemconfig(self._canvas_img_id, image=photo)
-        self.canvas.coords(self._canvas_img_id, 160, 190 + y_offset)
+        if photo is not None:
+            self.canvas.itemconfig(self._canvas_notice_id, state=tk.HIDDEN)
+            self.canvas.itemconfig(self._canvas_img_id, image=photo)
+            self.canvas.coords(self._canvas_img_id, 160, 180 + y_offset)
+        else:
+            self.canvas.itemconfig(self._canvas_notice_id, state=tk.NORMAL)
         self.root.after(self._frame_interval_ms, self._tick_avatar)
 
     def _poll_ipc_queue(self) -> None:
@@ -373,14 +438,29 @@ class LaxDesktopApp:
                 break
 
             if msg.event == EventType.STATE_CHANGE:
-                st = msg.payload.get("state", "IDLE")
+                st = str(msg.payload.get("state", "IDLE"))
                 self.state_text_var.set(f"STATE: {st}")
+                if st == "IDLE":
+                    self.avatar.reset_expression()
+                    self.partial_asr_var.set("Voice Input: Waiting for 'Hey LAX'...")
+                elif st == "LISTENING":
+                    self.partial_asr_var.set("Voice Input: Listening...")
+            elif msg.event == EventType.MIC_LEVEL:
+                rms = float(msg.payload.get("rms", 0.0))
+                active = bool(msg.payload.get("speech_active", False))
+                self._update_vad_meter(rms, active)
             elif msg.event == EventType.SPEAKER_REJECTED:
                 reason = str(msg.payload.get("reason", "Voice not enrolled or below cosine threshold"))
                 self.speaker_status_var.set(f"Voice Rejected: {reason}")
                 self.speaker_status_label.configure(fg="#f87171")
+            elif msg.event == EventType.ASR_PARTIAL_TEXT:
+                partial = str(msg.payload.get("text", "")).strip()
+                if partial:
+                    self.partial_asr_var.set(f"Listening: {partial} ...")
             elif msg.event == EventType.ASR_FINAL_TEXT:
-                self._append_chat("You (Voice)", str(msg.payload.get("text", "")), "owner")
+                final_txt = str(msg.payload.get("text", ""))
+                self.partial_asr_var.set(f"Recognized: {final_txt}")
+                self._append_chat(f"{self.owner_label} (Voice)", final_txt, "owner")
             elif msg.event == EventType.LLM_SENTENCE_READY:
                 self._append_chat("LAX", str(msg.payload.get("sentence", "")), "lax")
             elif msg.event == EventType.AVATAR_EXPRESSION:
@@ -388,7 +468,7 @@ class LaxDesktopApp:
                 mood = str(msg.payload.get("mood", "playful"))
                 emo = str(msg.payload.get("emotion", "neutral"))
                 self.avatar.expression = expr
-                self.emotion_text_var.set(f"Mood: {mood.title()} | Owner Signal: {emo.title()}")
+                self.emotion_text_var.set(f"Mood: {mood.title()} | {self.owner_label} Signal: {emo.title()}")
             elif msg.event == EventType.PLAYBACK_LOUDNESS:
                 self.avatar.audio_rms = float(msg.payload.get("rms", 0.0))
             elif msg.event == EventType.MEMORY_UPDATED:
@@ -396,7 +476,17 @@ class LaxDesktopApp:
             elif msg.event == EventType.RAM_WARNING:
                 rss = msg.payload.get("rss_mb", 0.0)
                 avail = msg.payload.get("avail_mb", 0.0)
-                self.ram_text_var.set(f"RAM: {rss} MB used | {avail} MB free")
+                is_crit = bool(msg.payload.get("is_critical", False))
+                is_warn = bool(msg.payload.get("is_warning", False))
+                if is_crit:
+                    self.ram_text_var.set(f"CRITICAL RAM: {rss} MB used | {avail} MB free (Context pruned)")
+                    self.ram_label.configure(fg="#ef4444")
+                elif is_warn:
+                    self.ram_text_var.set(f"LOW RAM WARNING: {rss} MB used | {avail} MB free")
+                    self.ram_label.configure(fg="#fbbf24")
+                else:
+                    self.ram_text_var.set(f"RAM: {rss} MB used | {avail} MB free")
+                    self.ram_label.configure(fg="#64748b")
             elif msg.event == EventType.AUTOMATION_CONFIRM_REQUEST:
                 prompt_str = str(msg.payload.get("prompt", "Confirm risky action?"))
                 approved = messagebox.askyesno("LAX Automation Confirmation", prompt_str, parent=self.root)

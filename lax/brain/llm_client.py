@@ -1,11 +1,13 @@
-"""Local llama-server (llama.cpp) HTTP client with prompt caching, UTF-8 sentence streaming, fragment merging, emoji stripping, and JSON schema grammar."""
+"""Local llama-server (llama.cpp) HTTP client with Win32 Job Object lifecycle binding, prompt caching, UTF-8 sentence streaming, fragment merging, emoji stripping, and JSON schema grammar."""
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -29,9 +31,6 @@ EMOJI_STRIP_RE = re.compile(
     flags=re.UNICODE,
 )
 
-MIN_SENTENCE_CHARS: int = 18
-MIN_SENTENCE_WORDS: int = 3
-
 TOOL_CALL_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -49,6 +48,79 @@ def sanitize_for_tts(text: str) -> str:
     return re.sub(r"\s+", " ", no_emoji).strip()
 
 
+def _bind_process_to_win32_kill_on_close_job(proc: subprocess.Popen[bytes], logger: logging.Logger) -> int | None:
+    """Bind a child process on Windows to a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000).
+
+    Guarantees that if LAX-Brain is force-terminated via p.terminate(), the Windows kernel automatically
+    terminates llama-server.exe so it never leaks ~900 MB of RAM.
+    """
+    if sys.platform != "win32" or not hasattr(ctypes, "windll"):
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        job_handle = kernel32.CreateJobObjectW(None, None)
+        if not job_handle:
+            return None
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+        info.BasicLimitInformation.LimitFlags = 0x00002000
+        # JobObjectExtendedLimitInformation = 9
+        res = kernel32.SetInformationJobObject(
+            job_handle,
+            9,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not res:
+            kernel32.CloseHandle(job_handle)
+            return None
+
+        proc_handle = int(proc._handle)  # type: ignore[attr-defined]
+        if not kernel32.AssignProcessToJobObject(job_handle, proc_handle):
+            kernel32.CloseHandle(job_handle)
+            return None
+
+        logger.info("Bound llama-server (PID=%d) to Win32 Kill-On-Close Job Object.", proc.pid)
+        return int(job_handle)
+    except Exception as exc:
+        logger.warning("Could not bind llama-server to Win32 Job Object: %s", exc)
+        return None
+
+
 class LlamaServerClient:
     """Manages the local llama-server process and streams UTF-8 responses over 127.0.0.1."""
 
@@ -56,11 +128,14 @@ class LlamaServerClient:
         self.config = config
         self.logger = logger
         self._proc: subprocess.Popen[bytes] | None = None
+        self._job_handle: int | None = None
         self._log_fp: IO[bytes] | None = None
         self._cancel_event = threading.Event()
         self._active_resp: requests.Response | None = None
         self._resp_lock = threading.Lock()
         self._session = requests.Session()
+        self.min_sentence_chars: int = int(self.config.get("llm", "min_sentence_chars", 18))
+        self.min_sentence_words: int = int(self.config.get("llm", "min_sentence_words", 3))
 
         host: str = str(self.config.get("llm", "host", "127.0.0.1"))
         port: int = int(self.config.get("llm", "port", 8080))
@@ -126,6 +201,7 @@ class LlamaServerClient:
             stdout=subprocess.DEVNULL,
             stderr=self._log_fp,
         )
+        self._job_handle = _bind_process_to_win32_kill_on_close_job(self._proc, self.logger)
 
         deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline:
@@ -151,6 +227,12 @@ class LlamaServerClient:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
         self._proc = None
+        if self._job_handle is not None and sys.platform == "win32" and hasattr(ctypes, "windll"):
+            try:
+                ctypes.windll.kernel32.CloseHandle(self._job_handle)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            self._job_handle = None
         if self._log_fp is not None:
             try:
                 self._log_fp.close()
@@ -245,8 +327,8 @@ class LlamaServerClient:
                             # Merge short fragments like "Wait..." with the following clause ("really?")
                             if (
                                 combined.endswith("...")
-                                or len(combined) < MIN_SENTENCE_CHARS
-                                or len(combined.split()) < MIN_SENTENCE_WORDS
+                                or len(combined) < self.min_sentence_chars
+                                or len(combined.split()) < self.min_sentence_words
                             ):
                                 pending_fragment = combined
                             else:

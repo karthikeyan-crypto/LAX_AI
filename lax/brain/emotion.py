@@ -1,8 +1,8 @@
-"""Emotional awareness from speech (MFCC, pitch, energy via numpy/scipy, 4-class with neutral) and text (word-boundary regex + int8 ONNX)."""
+"""Emotional awareness from speech (MFCC, pitch, energy via numpy/scipy + safe .npz classifier) and text (WordPiece + int8 ONNX)."""
 
 from __future__ import annotations
 
-import pickle
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +19,6 @@ try:
 except ImportError:
     ort = None  # type: ignore[assignment]
 
-# Whole-word regexes prevent substring false positives ("download", "mission") and directional "down" ("volume down", "calm down")
 HAPPY_WORDS_RE = re.compile(
     r"\b(happy|great|awesome|love|excited|yay|glad|finally|wonderful|fantastic|amazing|cheered)\b",
     re.I,
@@ -34,6 +33,54 @@ FRUST_WORDS_RE = re.compile(
 )
 
 
+def wordpiece_tokenize(text: str, vocab: dict[str, int], max_len: int = 64) -> list[int]:
+    """Greedy longest-match-first BERT WordPiece tokenizer supporting subwords (##prefix) without external libraries."""
+    cls_id = vocab.get("[CLS]", 101)
+    sep_id = vocab.get("[SEP]", 102)
+    unk_id = vocab.get("[UNK]", 100)
+
+    basic_tokens = re.findall(r"[a-z0-9]+|[^\s\w]", text.lower())
+    wp_ids: list[int] = [cls_id]
+
+    for word in basic_tokens:
+        if len(wp_ids) >= max_len - 1:
+            break
+        if word in vocab:
+            wp_ids.append(vocab[word])
+            continue
+
+        chars = list(word)
+        is_bad = False
+        start = 0
+        sub_tokens: list[int] = []
+        while start < len(chars):
+            end = len(chars)
+            cur_substr: int | None = None
+            while start < end:
+                substr = "".join(chars[start:end])
+                if start > 0:
+                    substr = "##" + substr
+                if substr in vocab:
+                    cur_substr = vocab[substr]
+                    break
+                end -= 1
+            if cur_substr is None:
+                is_bad = True
+                break
+            sub_tokens.append(cur_substr)
+            start = end
+
+        if is_bad:
+            wp_ids.append(unk_id)
+        else:
+            for st in sub_tokens:
+                if len(wp_ids) < max_len - 1:
+                    wp_ids.append(st)
+
+    wp_ids.append(sep_id)
+    return wp_ids
+
+
 @dataclass(frozen=True)
 class EmotionSignal:
     """Soft emotional awareness signal combining speech and text cues."""
@@ -45,7 +92,11 @@ class EmotionSignal:
     frustration: float
 
 
-def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+def compute_mfcc_pitch_energy_features(
+    audio: np.ndarray,
+    sample_rate: int = 16000,
+    voiced_rms_threshold: float = 0.015,
+) -> np.ndarray:
     """Extract a 30-dimensional feature vector (13 MFCC mean/std, pitch mean/std, RMS energy mean/std) using numpy/scipy."""
     if audio.size < 400:
         return np.zeros(30, dtype=np.float32)
@@ -53,8 +104,8 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
     samples = audio.astype(np.float32)
     emphasized = np.append(samples[0], samples[1:] - 0.97 * samples[:-1])
 
-    frame_len = int(0.025 * sample_rate)  # 400 samples @ 16kHz
-    frame_step = int(0.010 * sample_rate)  # 160 samples @ 16kHz
+    frame_len = int(0.025 * sample_rate)
+    frame_step = int(0.010 * sample_rate)
     n_fft = 512
 
     num_samples = emphasized.shape[0]
@@ -106,7 +157,7 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
     max_lag = int(sample_rate / 75.0)
     pitches: list[float] = []
     for idx, frame in enumerate(frames):
-        if frame_rms[idx] < 0.015:
+        if frame_rms[idx] < voiced_rms_threshold:
             continue
         corr = np.correlate(frame, frame, mode="full")[frame_len - 1 :]
         if corr.shape[0] > max_lag:
@@ -129,23 +180,38 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
 
 
 class EmotionEstimator:
-    """Combines int8 ONNX text sentiment and 4-class numpy/scipy speech prosody into a soft emotional signal."""
+    """Combines int8 ONNX text sentiment (WordPiece) and trained .npz speech classifier weights without pickle or fake heuristics."""
 
-    def __init__(self, config: LaxConfig) -> None:
+    def __init__(self, config: LaxConfig, logger: logging.Logger | None = None) -> None:
         self.config = config
+        self.logger = logger or logging.getLogger("lax.emotion")
         self.speech_weight: float = float(self.config.get("emotion", "speech_weight", 0.45))
         self.text_weight: float = float(self.config.get("emotion", "text_weight", 0.55))
+        self.dominant_threshold: float = float(self.config.get("emotion", "dominant_threshold", 0.42))
+        self.voiced_rms_threshold: float = float(self.config.get("emotion", "voiced_rms_threshold", 0.015))
 
-        self._speech_clf: Any = None
+        self._speech_weights: dict[str, np.ndarray] | None = None
         clf_path: Path = self.config.resolve_path(
-            self.config.get("emotion", "speech_classifier_path", "models/emotion/speech_emotion_clf.pkl")
+            self.config.get("emotion", "speech_classifier_path", "models/emotion/speech_emotion_clf.npz")
         )
         if clf_path.is_file():
             try:
-                with clf_path.open("rb") as fp:
-                    self._speech_clf = pickle.load(fp)
-            except Exception:
-                self._speech_clf = None
+                with np.load(str(clf_path), allow_pickle=False) as data:
+                    self._speech_weights = {
+                        "mean": data["mean"].astype(np.float32),
+                        "std": data["std"].astype(np.float32),
+                        "weights": data["weights"].astype(np.float32),
+                        "bias": data["bias"].astype(np.float32),
+                    }
+                self.logger.info("Loaded trained speech emotion classifier from %s.", clf_path.name)
+            except Exception as exc:
+                self.logger.warning("Failed loading speech emotion classifier %s: %s", clf_path, exc)
+                self._speech_weights = None
+        else:
+            self.logger.info(
+                "Trained speech emotion classifier not found at %s; speech prosody scoring is inactive until trained with train_emotion.py.",
+                clf_path,
+            )
 
         self._text_ort: Any = None
         self._vocab: dict[str, int] = {}
@@ -168,13 +234,14 @@ class EmotionEstimator:
                     sess_options=opts,
                     providers=["CPUExecutionProvider"],
                 )
-            except Exception:
+            except Exception as exc:
+                self.logger.warning("Failed loading text sentiment ONNX model: %s", exc)
                 self._text_ort = None
 
     def estimate(self, user_text: str, audio_pcm: np.ndarray | None = None, sample_rate: int = 16000) -> EmotionSignal:
         """Estimate soft neutral, happiness, sadness, and frustration scores without claiming to diagnose."""
         t_neu, t_hap, t_sad, t_fru = self._score_text(user_text)
-        if audio_pcm is not None and audio_pcm.size >= 1600:
+        if self._speech_weights is not None and audio_pcm is not None and audio_pcm.size >= 1600:
             s_neu, s_hap, s_sad, s_fru = self._score_speech(audio_pcm, sample_rate)
             neu = self.text_weight * t_neu + self.speech_weight * s_neu
             hap = self.text_weight * t_hap + self.speech_weight * s_hap
@@ -185,7 +252,7 @@ class EmotionEstimator:
 
         dominant = "neutral"
         best_non_neutral = max(hap, sad, fru)
-        if best_non_neutral >= 0.42 and best_non_neutral > neu:
+        if best_non_neutral >= self.dominant_threshold and best_non_neutral > neu:
             if best_non_neutral == hap:
                 dominant = "happiness"
             elif best_non_neutral == sad:
@@ -202,7 +269,7 @@ class EmotionEstimator:
         )
 
     def _score_text(self, text: str) -> tuple[float, float, float, float]:
-        """Score text emotion requiring two keyword cues (or ONNX confirmation) to cross the 0.42 threshold."""
+        """Score text emotion requiring two keyword cues (or WordPiece int8 ONNX confirmation) to cross the dominant threshold."""
         hap_hits = len(HAPPY_WORDS_RE.findall(text))
         sad_hits = len(SAD_WORDS_RE.findall(text))
         fru_hits = len(FRUST_WORDS_RE.findall(text))
@@ -214,14 +281,15 @@ class EmotionEstimator:
 
         if self._text_ort is not None and self._vocab:
             try:
-                lower = text.lower()
-                cls_id = self._vocab.get("[CLS]", 101)
-                sep_id = self._vocab.get("[SEP]", 102)
-                unk_id = self._vocab.get("[UNK]", 100)
-                tokens = [cls_id] + [self._vocab.get(w, unk_id) for w in lower.split()[:48]] + [sep_id]
-                input_ids = np.array([tokens], dtype=np.int64)
+                token_ids = wordpiece_tokenize(text, self._vocab, max_len=64)
+                input_ids = np.array([token_ids], dtype=np.int64)
                 mask = np.ones_like(input_ids, dtype=np.int64)
-                logits = self._text_ort.run(None, {"input_ids": input_ids, "attention_mask": mask})[0][0]
+                inputs = {"input_ids": input_ids, "attention_mask": mask}
+                input_names = {inp.name for inp in self._text_ort.get_inputs()}
+                if "token_type_ids" in input_names:
+                    inputs["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+
+                logits = self._text_ort.run(None, inputs)[0][0]
                 probs = np.exp(logits - np.max(logits))
                 probs = probs / np.sum(probs)
                 if probs.size >= 3:
@@ -234,29 +302,27 @@ class EmotionEstimator:
         return (neu, hap, sad, fru)
 
     def _score_speech(self, audio_pcm: np.ndarray, sample_rate: int) -> tuple[float, float, float, float]:
-        """Score 4-class speech emotion (0=neutral, 1=happiness, 2=sadness, 3=frustration) from 30-dim features."""
-        feats = compute_mfcc_pitch_energy_features(audio_pcm, sample_rate)
+        """Score 4-class speech emotion (0=neutral, 1=happiness, 2=sadness, 3=frustration) using trained .npz weights."""
+        if self._speech_weights is None:
+            return (1.0, 0.0, 0.0, 0.0)
 
-        if self._speech_clf is not None:
-            try:
-                if isinstance(self._speech_clf, dict) and "weights" in self._speech_clf:
-                    mean = self._speech_clf["mean"]
-                    std = self._speech_clf["std"]
-                    norm_x = (feats - mean) / (std + 1e-8)
-                    logits = np.dot(norm_x, self._speech_clf["weights"]) + self._speech_clf["bias"]
-                    probs = np.exp(logits - np.max(logits))
-                    probs = probs / np.sum(probs)
-                    if probs.size == 4:
-                        return (float(probs[0]), float(probs[1]), float(probs[2]), float(probs[3]))
-                    if probs.size == 3:
-                        return (0.25, float(probs[0]), float(probs[1]), float(probs[2]))
-            except Exception:
-                pass
+        feats = compute_mfcc_pitch_energy_features(
+            audio_pcm,
+            sample_rate=sample_rate,
+            voiced_rms_threshold=self.voiced_rms_threshold,
+        )
+        try:
+            mean = self._speech_weights["mean"]
+            std = self._speech_weights["std"]
+            norm_x = (feats - mean) / (std + 1e-8)
+            logits = np.dot(norm_x, self._speech_weights["weights"]) + self._speech_weights["bias"]
+            probs = np.exp(logits - np.max(logits))
+            probs = probs / np.sum(probs)
+            if probs.size == 4:
+                return (float(probs[0]), float(probs[1]), float(probs[2]), float(probs[3]))
+            if probs.size == 3:
+                return (0.25, float(probs[0]), float(probs[1]), float(probs[2]))
+        except Exception as exc:
+            self.logger.warning("Speech emotion inference error: %s", exc)
 
-        pitch_mean = float(feats[26])
-        energy_mean = float(feats[28])
-        hap = 0.40 if (pitch_mean > 175.0 and energy_mean > 0.04) else 0.15
-        sad = 0.42 if (0.0 < pitch_mean < 125.0 and energy_mean < 0.028) else 0.15
-        fru = 0.45 if (energy_mean > 0.085) else 0.15
-        neu = 0.55 if max(hap, sad, fru) < 0.35 else 0.20
-        return (neu, hap, sad, fru)
+        return (1.0, 0.0, 0.0, 0.0)

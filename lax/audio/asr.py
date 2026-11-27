@@ -1,10 +1,10 @@
-"""Streaming Automatic Speech Recognition (ASR) using sherpa-onnx int8 Zipformer transducer."""
+"""Streaming Automatic Speech Recognition (ASR) using sherpa-onnx int8 Zipformer transducer with partial text emission."""
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -17,12 +17,13 @@ except ImportError:
 
 
 class StreamingAsr:
-    """Transcribes owner speech offline using sherpa-onnx OnlineRecognizer (int8 ONNX)."""
+    """Transcribes owner speech in streaming chunks using sherpa-onnx OnlineRecognizer, emitting live partial transcripts."""
 
     def __init__(self, config: LaxConfig, logger: logging.Logger) -> None:
         self.config = config
         self.logger = logger
         self.sample_rate: int = int(self.config.get("audio", "sample_rate", 16000))
+        self.chunk_ms: int = int(self.config.get("asr", "chunk_ms", 160))
         self._recognizer: Any = None
         self._init_recognizer()
 
@@ -65,23 +66,39 @@ class StreamingAsr:
         """Return True if the sherpa-onnx OnlineRecognizer is loaded."""
         return self._recognizer is not None
 
-    def transcribe_utterance(self, pcm_samples: np.ndarray) -> str:
-        """Transcribe a complete float32 16kHz PCM utterance buffer."""
+    def transcribe_utterance(
+        self,
+        pcm_samples: np.ndarray,
+        on_partial: Callable[[str], None] | None = None,
+    ) -> str:
+        """Stream PCM in chunks through OnlineRecognizer, emitting ASR_PARTIAL_TEXT callbacks before final result."""
         if not self.is_available or pcm_samples.size == 0:
             return ""
 
         try:
             stream = self._recognizer.create_stream()
-            stream.accept_waveform(self.sample_rate, pcm_samples.tolist())
-            tail_padding = np.zeros(int(self.sample_rate * 0.4), dtype=np.float32)
+            step = max(800, int(self.sample_rate * (self.chunk_ms / 1000.0)))
+            last_partial = ""
+
+            for offset in range(0, pcm_samples.shape[0], step):
+                chunk = pcm_samples[offset : offset + step]
+                stream.accept_waveform(self.sample_rate, chunk.tolist())
+                while self._recognizer.is_ready(stream):
+                    self._recognizer.decode_stream(stream)
+                partial = self._recognizer.get_result(stream).strip()
+                if partial and partial != last_partial:
+                    last_partial = partial
+                    if on_partial is not None:
+                        on_partial(partial)
+
+            tail_padding = np.zeros(int(self.sample_rate * 0.35), dtype=np.float32)
             stream.accept_waveform(self.sample_rate, tail_padding.tolist())
             stream.input_finished()
 
             while self._recognizer.is_ready(stream):
                 self._recognizer.decode_stream(stream)
 
-            text: str = self._recognizer.get_result(stream).strip()
-            return text
+            return self._recognizer.get_result(stream).strip()
         except Exception as exc:
             self.logger.error("ASR transcription failed: %s", exc)
             return ""

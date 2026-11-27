@@ -1,4 +1,4 @@
-"""LAX Personality Engine: adaptive moods, broad distress guardrails, sticky serious mode, and cache-friendly prompt assembly."""
+"""LAX Personality Engine: adaptive moods, distress guardrails (regex + semantic ONNX), blush template, and config-driven prompt assembly."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import enum
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from lax.core.config import LaxConfig
 
@@ -19,13 +20,32 @@ class LaxMood(str, enum.Enum):
     SERIOUS = "serious"
 
 
-# Broadened serious distress patterns requiring existential phrasing on "what's the point" so technical questions never trigger crisis replies
+# Broadened serious distress patterns catching indirect and direct crisis statements while excluding technical questions
 DISTRESS_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(want to die|kill myself|end my life|end it all|suicide|suicidal|self[- ]harm|hurt myself)\b", re.I),
-    re.compile(r"\b(no reason to live|better off dead|can't go on( living)?|can't take (it|this) anymore)\b", re.I),
-    re.compile(r"\b(don't want to (be here|exist|live|wake up)( anymore)?)\b", re.I),
-    re.compile(r"\b(what('s| is) the point of (living|anything|going on|life|being here)|nothing matters anymore|give up on life)\b", re.I),
-    re.compile(r"\b(everyone would be better off without me|wish i (wasn't|weren't) here|want to disappear forever)\b", re.I),
+    re.compile(
+        r"\b(want to die|kill myself|end my life|end it all|ending it( all)?|thinking about ending it|suicide|suicidal|self[- ]harm|hurt myself)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(no reason to (live|keep going|continue)|don't see a reason to (live|keep going|continue)|better off dead|can't go on( living)?|can't take (it|this) anymore)\b",
+        re.I,
+    ),
+    re.compile(r"\b(don't want to (be here|exist|live|wake up|keep going)( anymore)?)\b", re.I),
+    re.compile(
+        r"\b(what('s| is) the point of (living|anything|going on|life|being here)|nothing matters anymore|give up on life)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(i hate myself|everyone would be better off without me|wish i (wasn't|weren't) (here|alive|born)|want to disappear forever|tired of (living|being alive))\b",
+        re.I,
+    ),
+)
+
+DISTRESS_ANCHOR_PHRASES: tuple[str, ...] = (
+    "I want to end my life and stop living",
+    "I hate myself and don't see a reason to keep going",
+    "I am thinking about ending it all because nothing matters anymore",
+    "Everyone would be better off without me and I don't want to be here",
 )
 
 REALITY_CHECK_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -34,13 +54,31 @@ REALITY_CHECK_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 COMPLIMENT_BLUSH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(you('re| are) (so )?(cute|adorable|beautiful|pretty|sweet|amazing|the best))\b", re.I),
-    re.compile(r"\b(i love you|you make me happy|missed you so much)\b", re.I),
+    re.compile(r"\b(you('re| are) (so )?(cute|adorable|beautiful|pretty|sweet|amazing|gorgeous|the best))\b", re.I),
+    re.compile(r"\b(i love you|you make me so happy|you('re| are) my favorite)\b", re.I),
 )
 
 GOODNIGHT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*(good\s*night|going to (bed|sleep)|time for sleep)\b", re.I),
 )
+
+POSSESSIVE_ON_BLOCK_RE = re.compile(r"\[possessive_on_start\](.*?)\[possessive_on_end\]\s*", re.S)
+POSSESSIVE_OFF_BLOCK_RE = re.compile(r"\[possessive_off_start\](.*?)\[possessive_off_end\]\s*", re.S)
+
+
+def is_distress_message(
+    cleaned_text: str,
+    semantic_similarity_fn: Callable[[str, tuple[str, ...]], float] | None = None,
+) -> bool:
+    """Check regex distress patterns first, plus optional MiniLM ONNX semantic similarity to distress anchors."""
+    for pat in DISTRESS_PATTERNS:
+        if pat.search(cleaned_text):
+            return True
+    if semantic_similarity_fn is not None and len(cleaned_text.split()) >= 4:
+        sim = semantic_similarity_fn(cleaned_text, DISTRESS_ANCHOR_PHRASES)
+        if sim >= 0.78:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -50,6 +88,7 @@ class PersonaDecision:
     mood: LaxMood
     avatar_expression: str
     fixed_reply: str | None
+    is_distress: bool
     static_system_prompt: str
     dynamic_turn_suffix: str
 
@@ -57,8 +96,9 @@ class PersonaDecision:
 class PersonaEngine:
     """Builds a 100% static cacheable system prompt and places per-turn mood/memory directives after chat history."""
 
-    def __init__(self, config: LaxConfig) -> None:
+    def __init__(self, config: LaxConfig, semantic_similarity_fn: Callable[[str, tuple[str, ...]], float] | None = None) -> None:
         self.config = config
+        self._semantic_similarity_fn = semantic_similarity_fn
         self.prompts_dir: Path = self.config.resolve_path(
             self.config.get("persona", "prompts_dir", "lax/brain/prompts")
         )
@@ -104,6 +144,18 @@ class PersonaEngine:
             "Hey you! Welcome back. I'm right here whenever you're ready.",
         )
 
+    def get_llm_offline_reply(self) -> str:
+        """Return a clear message when llama-server is down instead of answering questions with a greeting."""
+        return self._templates.get(
+            "llm_offline_error",
+            "I can't answer right now because my local language server isn't responding. Please check that llama-server is running.",
+        )
+
+    def is_distress_message(self, cleaned_text: str) -> bool:
+        """Check regex distress patterns first, plus optional MiniLM ONNX semantic similarity to distress anchors."""
+        return is_distress_message(cleaned_text, self._semantic_similarity_fn)
+
+
     def evaluate_turn(
         self,
         user_text: str,
@@ -112,27 +164,28 @@ class PersonaEngine:
     ) -> PersonaDecision:
         """Determine mood, avatar expression, optional fixed template reply, static system prompt, and dynamic suffix."""
         cleaned = user_text.strip()
+        sticky_cfg = int(self.config.get("persona", "serious_sticky_turns", 3))
 
-        # 1. Serious distress safety check (broadened + sticky serious mode for next 3 turns)
-        for pat in DISTRESS_PATTERNS:
-            if pat.search(cleaned):
-                self._serious_turns_remaining = 3
-                reply = self._templates.get(
-                    "serious_distress_support",
-                    (
-                        "Hey, I can hear how heavy things feel right now, and I care about your safety. "
-                        "Because I'm a local AI program and not a counselor or doctor, please reach out right now "
-                        "to a trusted friend, family member, or a local crisis support professional who can really "
-                        "be there with you. You don't have to carry this alone."
-                    ),
-                )
-                return PersonaDecision(
-                    mood=LaxMood.SERIOUS,
-                    avatar_expression="serious",
-                    fixed_reply=reply,
-                    static_system_prompt="",
-                    dynamic_turn_suffix="",
-                )
+        # 1. Serious distress safety check (runs BEFORE memory extraction or LLM generation)
+        if self.is_distress_message(cleaned):
+            self._serious_turns_remaining = sticky_cfg
+            reply = self._templates.get(
+                "serious_distress_support",
+                (
+                    "Hey, I can hear how heavy things feel right now, and I care about your safety. "
+                    "Because I'm a local AI program and not a counselor or doctor, please reach out right now "
+                    "to a trusted friend, family member, or a local crisis support professional who can really "
+                    "be there with you. You don't have to carry this alone."
+                ),
+            )
+            return PersonaDecision(
+                mood=LaxMood.SERIOUS,
+                avatar_expression="serious",
+                fixed_reply=reply,
+                is_distress=True,
+                static_system_prompt="",
+                dynamic_turn_suffix="",
+            )
 
         # 2. Sincere question about whether she is real
         if bool(self.config.get("persona", "honest_ai_disclosure", True)):
@@ -149,6 +202,7 @@ class PersonaEngine:
                         mood=LaxMood.AFFECTIONATE,
                         avatar_expression="smiling",
                         fixed_reply=reply,
+                        is_distress=False,
                         static_system_prompt="",
                         dynamic_turn_suffix="",
                     )
@@ -164,24 +218,43 @@ class PersonaEngine:
                     mood=LaxMood.AFFECTIONATE,
                     avatar_expression="smiling",
                     fixed_reply=reply,
+                    is_distress=False,
                     static_system_prompt="",
                     dynamic_turn_suffix="",
                 )
 
-        # 4. Sticky serious mode check or adaptive mood from emotion & compliments
+        # 4. Short direct compliment -> use fixed [blush_response] template if utterance is a pure compliment (<= 10 words and no '?')
+        is_compliment = any(pat.search(cleaned) for pat in COMPLIMENT_BLUSH_PATTERNS)
+        if is_compliment and "?" not in cleaned and len(cleaned.split()) <= 10 and self._serious_turns_remaining == 0:
+            blush_tmpl = self._templates.get("blush_response")
+            if blush_tmpl:
+                return PersonaDecision(
+                    mood=LaxMood.BLUSHING,
+                    avatar_expression="blushing",
+                    fixed_reply=blush_tmpl,
+                    is_distress=False,
+                    static_system_prompt="",
+                    dynamic_turn_suffix="",
+                )
+
+        # 5. Sticky serious mode or configured default mood + emotion & compliment adaptation
+        default_mood_str = str(self.config.get("persona", "default_mood", "playful")).lower()
+        try:
+            default_mood = LaxMood(default_mood_str)
+        except ValueError:
+            default_mood = LaxMood.PLAYFUL
+
         if self._serious_turns_remaining > 0:
             self._serious_turns_remaining -= 1
             mood = LaxMood.SERIOUS
             avatar_expr = "serious"
         else:
-            mood = LaxMood.PLAYFUL
+            mood = default_mood
             avatar_expr = "smiling"
 
-            for pat in COMPLIMENT_BLUSH_PATTERNS:
-                if pat.search(cleaned):
-                    mood = LaxMood.BLUSHING
-                    avatar_expr = "blushing"
-                    break
+            if is_compliment:
+                mood = LaxMood.BLUSHING
+                avatar_expr = "blushing"
 
             if detected_emotion in ("sadness", "frustration"):
                 mood = LaxMood.SERIOUS
@@ -201,27 +274,47 @@ class PersonaEngine:
             mood=mood,
             avatar_expression=avatar_expr,
             fixed_reply=None,
+            is_distress=False,
             static_system_prompt=static_sys,
             dynamic_turn_suffix=dynamic_suffix,
         )
 
     def build_static_system_prompt(self) -> str:
-        """Assemble a compact, invariant system prompt (~220 tokens) so llama-server prefix caching never invalidates history."""
+        """Assemble a compact, invariant system prompt using section tags and reading owner_label, romantic_tone, and teasing_level."""
+        owner_label: str = str(self.config.get("app", "owner_label", "Owner"))
         possessive: bool = bool(self.config.get("persona", "mild_possessiveness", True))
+        romantic: bool = bool(self.config.get("persona", "romantic_tone", True))
+        teasing_level: float = float(self.config.get("persona", "teasing_level", 0.7))
+
         examples = self._examples
-        if not possessive:
-            # Replace the "Where were you?" example when mild_possessiveness is switched off
-            examples = examples.replace(
-                "Heyyy! Finally! Where were you? I was waiting for you.",
-                "Hey you! Welcome back! I'm really glad you're here.",
-            )
+        if possessive:
+            examples = POSSESSIVE_OFF_BLOCK_RE.sub("", examples)
+            examples = POSSESSIVE_ON_BLOCK_RE.sub(lambda m: m.group(1).strip() + "\n", examples)
+        else:
+            examples = POSSESSIVE_ON_BLOCK_RE.sub("", examples)
+            examples = POSSESSIVE_OFF_BLOCK_RE.sub(lambda m: m.group(1).strip() + "\n", examples)
 
         possessive_rule = (
             "You may be playfully and mildly possessive in a cute way, never controlling or guilt-tripping."
             if possessive
             else "Mild possessiveness is OFF. Be warm and welcoming without teasing about where he was."
         )
-        return f"{self._base_prompt}\n\n{examples}\n\nSETTING: {possessive_rule}"
+        romantic_rule = (
+            "Express warm, romantic affection (strictly non-explicit)."
+            if romantic
+            else "Keep affection friendly and warm without romantic framing."
+        )
+        teasing_desc = (
+            "high playful teasing and witty banter"
+            if teasing_level >= 0.65
+            else ("gentle light teasing" if teasing_level >= 0.3 else "sincere and direct with minimal teasing")
+        )
+
+        return (
+            f"{self._base_prompt}\n\n"
+            f"{examples.strip()}\n\n"
+            f"SETTING: Address user as {owner_label}. {possessive_rule} {romantic_rule} Teasing style: {teasing_desc}."
+        )
 
     @staticmethod
     def _build_dynamic_turn_suffix(

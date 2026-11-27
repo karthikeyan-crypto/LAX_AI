@@ -99,10 +99,34 @@ class MemoryDatabase:
                 (role, message.strip(), emotion, time.time()),
             )
 
+    @staticmethod
+    def _purge_matching_chat_history(conn: sqlite3.Connection, memory_contents: list[str], topic: str = "") -> None:
+        """Delete matching unconsolidated/historical user lines from chat_history so forgotten facts never resurface."""
+        if topic.strip():
+            conn.execute(
+                "DELETE FROM chat_history WHERE LOWER(message) LIKE ?",
+                (f"%{topic.strip().lower()}%",),
+            )
+        for content in memory_contents:
+            raw = content.strip()
+            if raw.lower().startswith("owner said:"):
+                raw = raw[len("owner said:") :].strip()
+            elif raw.lower().startswith("owner "):
+                raw = raw[len("owner ") :].strip()
+            if len(raw) >= 4:
+                conn.execute(
+                    "DELETE FROM chat_history WHERE LOWER(message) LIKE ?",
+                    (f"%{raw.lower()}%",),
+                )
+
     def delete_memory_by_id(self, memory_id: int) -> bool:
-        """Delete a specific memory record (GUI or voice deletion)."""
+        """Delete a specific memory record (GUI or voice deletion) and scrub matching chat_history lines."""
         with self._connect() as conn:
+            row = conn.execute("SELECT content FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            contents = [str(row["content"])] if row else []
             cur = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            if cur.rowcount > 0 and contents:
+                self._purge_matching_chat_history(conn, contents)
             return cur.rowcount > 0
 
     def update_memory_content(self, memory_id: int, new_content: str, category: str | None = None) -> bool:
@@ -124,14 +148,14 @@ class MemoryDatabase:
             return cur.rowcount > 0
 
     def forget_matching_or_recent(self, query_topic: str = "") -> int:
-        """Handle 'forget that' or 'forget about <topic>' voice commands."""
+        """Handle 'forget that' or 'forget about <topic>' voice commands and delete matching chat_history rows."""
         cleaned = query_topic.strip()
         with self._connect() as conn:
             if cleaned:
                 safe_q = '"' + cleaned.replace('"', " ") + '"'
                 rows = conn.execute(
                     """
-                    SELECT m.id FROM memories m
+                    SELECT m.id, m.content FROM memories m
                     JOIN memories_fts f ON m.id = f.rowid
                     WHERE memories_fts MATCH ?
                     ORDER BY m.created_at DESC LIMIT 3
@@ -139,16 +163,21 @@ class MemoryDatabase:
                     (safe_q,),
                 ).fetchall()
                 ids = [int(r["id"]) for r in rows]
+                contents = [str(r["content"]) for r in rows]
             else:
                 row = conn.execute(
-                    "SELECT id FROM memories WHERE is_deleted = 0 ORDER BY created_at DESC LIMIT 1"
+                    "SELECT id, content FROM memories WHERE is_deleted = 0 ORDER BY created_at DESC LIMIT 1"
                 ).fetchone()
                 ids = [int(row["id"])] if row else []
+                contents = [str(row["content"])] if row else []
 
             if not ids:
+                if cleaned:
+                    self._purge_matching_chat_history(conn, [], topic=cleaned)
                 return 0
             placeholders = ",".join("?" for _ in ids)
             cur = conn.execute(f"DELETE FROM memories WHERE id IN ({placeholders})", ids)
+            self._purge_matching_chat_history(conn, contents, topic=cleaned)
             return cur.rowcount
 
     def list_all_memories(self, limit: int = 100) -> list[MemoryRecord]:

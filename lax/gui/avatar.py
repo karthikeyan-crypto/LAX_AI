@@ -1,4 +1,7 @@
-"""Layered PNG Avatar Engine (Tkinter + Pillow) with pre-composited caching, blinking, breathing, blush, and RMS lip-sync."""
+"""Layered PNG Avatar Engine (Tkinter + Pillow) with pre-composited caching, blinking, breathing, blush, and RMS lip-sync.
+
+Requires owner-provided/approved layered PNG files in lax/gui/assets/ (does not generate synthetic art in code).
+"""
 
 from __future__ import annotations
 
@@ -7,13 +10,23 @@ import random
 import time
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 
 from lax.core.config import LaxConfig
 
+REQUIRED_AVATAR_LAYERS: tuple[tuple[str, str], ...] = (
+    ("body", "body.png"),
+    ("eyes_open", "eyes_open.png"),
+    ("eyes_closed", "eyes_closed.png"),
+    ("mouth_smile", "mouth_smile.png"),
+    ("mouth_open", "mouth_open.png"),
+    ("mouth_neutral", "mouth_neutral.png"),
+    ("blush", "blush_overlay.png"),
+)
+
 
 class AvatarCompositor:
-    """Builds and caches layered PNG combinations (body, eyes, mouth, blush overlay) for low-CPU Tkinter rendering."""
+    """Loads and caches owner-provided layered PNG combinations (body, eyes, mouth, blush overlay) for low-CPU Tkinter rendering."""
 
     def __init__(self, config: LaxConfig, size: tuple[int, int] = (320, 380)) -> None:
         self.config = config
@@ -22,12 +35,13 @@ class AvatarCompositor:
             self.config.get("gui", "assets_dir", "lax/gui/assets")
         )
         self.assets_dir.mkdir(parents=True, exist_ok=True)
-        self._ensure_original_layered_pngs()
 
-        self._raw_layers: dict[str, Image.Image] = self._load_layers()
+        self._raw_layers: dict[str, Image.Image] = {}
         self._composite_cache: dict[tuple[str, str, bool], Image.Image] = {}
         self._photo_cache: dict[tuple[str, str, bool, int], ImageTk.PhotoImage] = {}
-        self._precomposite_all()
+        self.assets_available: bool = self._load_layers()
+        if self.assets_available:
+            self._precomposite_all()
 
         self.expression: str = "smiling"  # "smiling" | "blushing" | "speaking" | "serious"
         self.audio_rms: float = 0.0
@@ -37,97 +51,22 @@ class AvatarCompositor:
         self._blink_end_at: float = 0.0
         self._start_time: float = time.monotonic()
 
-    def _ensure_original_layered_pngs(self) -> None:
-        """Generate original, non-copyrighted transparent PNG layers if user art hasn't been placed in assets/ yet."""
-        required = (
-            "body.png",
-            "eyes_open.png",
-            "eyes_closed.png",
-            "mouth_smile.png",
-            "mouth_open.png",
-            "mouth_neutral.png",
-            "blush_overlay.png",
-        )
-        if all((self.assets_dir / name).is_file() for name in required):
-            return
+    def missing_layer_filenames(self) -> list[str]:
+        """Return list of required PNG layer filenames missing from lax/gui/assets/."""
+        return [fname for _, fname in REQUIRED_AVATAR_LAYERS if not (self.assets_dir / fname).is_file()]
 
-        w, h = self.width, self.height
-
-        # 1. body.png (head, hair silhouette, shoulders)
-        body = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(body)
-        # Back hair
-        d.ellipse((60, 35, 260, 290), fill=(45, 50, 75, 255))
-        # Shoulders / sweater
-        d.rounded_rectangle((70, 265, 250, 375), radius=45, fill=(75, 85, 135, 255))
-        # Neck
-        d.rectangle((142, 230, 178, 275), fill=(252, 226, 212, 255))
-        # Face contour
-        d.ellipse((88, 68, 232, 245), fill=(255, 232, 218, 255))
-        # Front bangs
-        d.chord((82, 52, 238, 165), start=185, end=355, fill=(55, 62, 92, 255))
-        body.save(self.assets_dir / "body.png")
-
-        # 2. eyes_open.png
-        eyes_open = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(eyes_open)
-        for cx in (126, 194):
-            d.ellipse((cx - 14, 140, cx + 14, 166), fill=(255, 255, 255, 255))
-            d.ellipse((cx - 9, 143, cx + 9, 165), fill=(72, 95, 168, 255))
-            d.ellipse((cx - 4, 148, cx + 4, 160), fill=(24, 28, 48, 255))
-            d.ellipse((cx - 7, 145, cx - 2, 150), fill=(255, 255, 255, 240))
-            d.arc((cx - 16, 130, cx + 16, 145), start=190, end=350, fill=(45, 50, 75, 255), width=2)
-        eyes_open.save(self.assets_dir / "eyes_open.png")
-
-        # 3. eyes_closed.png
-        eyes_closed = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(eyes_closed)
-        for cx in (126, 194):
-            d.arc((cx - 14, 148, cx + 14, 164), start=10, end=170, fill=(45, 50, 75, 255), width=3)
-        eyes_closed.save(self.assets_dir / "eyes_closed.png")
-
-        # 4. mouth_smile.png
-        mouth_smile = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(mouth_smile)
-        d.arc((142, 194, 178, 214), start=10, end=170, fill=(195, 95, 105, 255), width=3)
-        mouth_smile.save(self.assets_dir / "mouth_smile.png")
-
-        # 5. mouth_open.png (speaking lip-sync)
-        mouth_open = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(mouth_open)
-        d.ellipse((146, 196, 174, 218), fill=(185, 78, 92, 255), outline=(135, 52, 65, 255), width=2)
-        mouth_open.save(self.assets_dir / "mouth_open.png")
-
-        # 6. mouth_neutral.png
-        mouth_neutral = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(mouth_neutral)
-        d.line((146, 205, 174, 205), fill=(185, 95, 105, 255), width=2)
-        mouth_neutral.save(self.assets_dir / "mouth_neutral.png")
-
-        # 7. blush_overlay.png
-        blush = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        d = ImageDraw.Draw(blush)
-        d.ellipse((98, 168, 134, 188), fill=(255, 120, 145, 115))
-        d.ellipse((186, 168, 222, 188), fill=(255, 120, 145, 115))
-        blush.save(self.assets_dir / "blush_overlay.png")
-
-    def _load_layers(self) -> dict[str, Image.Image]:
-        names = {
-            "body": "body.png",
-            "eyes_open": "eyes_open.png",
-            "eyes_closed": "eyes_closed.png",
-            "mouth_smile": "mouth_smile.png",
-            "mouth_open": "mouth_open.png",
-            "mouth_neutral": "mouth_neutral.png",
-            "blush": "blush_overlay.png",
-        }
+    def _load_layers(self) -> bool:
+        """Load owner-provided PNG layers if all 7 files exist in assets_dir."""
+        if self.missing_layer_filenames():
+            return False
         loaded: dict[str, Image.Image] = {}
-        for key, fname in names.items():
+        for key, fname in REQUIRED_AVATAR_LAYERS:
             img = Image.open(self.assets_dir / fname).convert("RGBA")
             if img.size != (self.width, self.height):
                 img = img.resize((self.width, self.height), Image.Resampling.BILINEAR)
             loaded[key] = img
-        return loaded
+        self._raw_layers = loaded
+        return True
 
     def _precomposite_all(self) -> None:
         """Pre-composite every (eyes, mouth, blush) combination in RAM so frame updates use near-zero CPU."""
@@ -141,8 +80,17 @@ class AvatarCompositor:
                     base.alpha_composite(self._raw_layers[mouth_key])
                     self._composite_cache[(eye_key, mouth_key, has_blush)] = base
 
-    def get_current_frame(self) -> tuple[ImageTk.PhotoImage, int]:
-        """Return (cached_PhotoImage, vertical_breathing_offset_px) for the current animation tick."""
+    def reset_expression(self) -> None:
+        """Return avatar expression and audio RMS to calm idle state after speaking completes."""
+        self.audio_rms = 0.0
+        if self.expression != "serious":
+            self.expression = "smiling"
+
+    def get_current_frame(self) -> tuple[ImageTk.PhotoImage | None, int]:
+        """Return (cached_PhotoImage_or_None, vertical_breathing_offset_px) for the current animation tick."""
+        if not self.assets_available:
+            return None, 0
+
         now = time.monotonic()
 
         # Blinking schedule

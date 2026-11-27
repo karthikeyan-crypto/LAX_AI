@@ -29,10 +29,14 @@ class BargeInController:
         self.enabled: bool = bool(self.config.get("audio", "barge_in_enabled", True))
         self.headphone_mode: bool = bool(self.config.get("audio", "headphone_mode", False))
         self.sample_rate: int = int(self.config.get("audio", "sample_rate", 16000))
+        self.open_speaker_rms_floor: float = float(
+            self.config.get("audio", "barge_in_open_speaker_rms_floor", 0.035)
+        )
+        self.bleed_ratio: float = float(self.config.get("audio", "barge_in_bleed_ratio", 1.15))
 
+        min_verify_ms: float = float(self.config.get("audio", "barge_in_min_verify_ms", 450))
+        self._min_verify_samples: int = int(self.sample_rate * (min_verify_ms / 1000.0))
         self._active_frames: list[np.ndarray] = []
-        # Require ~450ms of voiced audio during playback before running owner speaker verification
-        self._min_verify_samples: int = int(self.sample_rate * 0.45)
 
     def reset(self) -> None:
         """Clear accumulated barge-in candidate buffer."""
@@ -43,10 +47,9 @@ class BargeInController:
         if not self.enabled:
             return False
 
-        # In open-speaker mode (not headphones), require mic RMS to exceed speaker bleed before accumulating
         if not self.headphone_mode:
             mic_rms = float(np.sqrt(np.mean(frame**2) + 1e-10))
-            if mic_rms < max(0.035, current_playback_rms * 1.15):
+            if mic_rms < max(self.open_speaker_rms_floor, current_playback_rms * self.bleed_ratio):
                 self._active_frames.clear()
                 return False
 
@@ -59,7 +62,6 @@ class BargeInController:
         if accumulated.shape[0] < self._min_verify_samples:
             return False
 
-        # Verify that the interrupting voice is actually the owner (and not LAX's own voice or background noise)
         verified, score = self.speaker_verifier.verify_utterance(accumulated)
         self._active_frames.clear()
 

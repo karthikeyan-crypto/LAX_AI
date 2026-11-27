@@ -90,9 +90,11 @@ class LaxConfig:
 
         warn_mb: float = float(self.get("app", "ram_warning_mb", 1280))
         limit_mb: float = float(self.get("app", "ram_limit_mb", 1480))
+        warn_free_mb: float = float(self.get("app", "ram_warning_free_mb", 350))
+        crit_free_mb: float = float(self.get("app", "ram_critical_free_mb", 200))
 
-        is_warning: bool = rss_mb >= warn_mb or avail_mb < 350.0
-        is_critical: bool = rss_mb >= limit_mb or avail_mb < 200.0
+        is_warning: bool = rss_mb >= warn_mb or avail_mb < warn_free_mb
+        is_critical: bool = rss_mb >= limit_mb or avail_mb < crit_free_mb
 
         if is_warning:
             gc.collect()

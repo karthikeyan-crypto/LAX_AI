@@ -1,9 +1,11 @@
 """Phase 9: Speaker Enrollment Script for LAX.
 
-Records 5 to 10 short phrases from the owner's microphone, trims leading/trailing silence,
-extracts speaker embeddings using sherpa-onnx (wespeaker_en_voxceleb_cam++.onnx), averages
-and L2-normalizes them, saves data/speaker/owner_embedding.npy, and immediately deletes
-all temporary enrollment audio files per Section 1 privacy rules.
+Records 5 to 10 phrases from the owner's microphone (adaptive duration up to 6.5s or
+until ENTER/silence so longer sentences are never truncated), trims leading/trailing
+silence, extracts speaker embeddings using sherpa-onnx (wespeaker_en_voxceleb_CAM++.onnx),
+averages and L2-normalizes them, prints raw self-similarity scores without guessing a
+threshold without impostor data, saves data/speaker/owner_embedding.npy, and immediately
+deletes all temporary enrollment audio files per Section 1 privacy rules.
 """
 
 from __future__ import annotations
@@ -39,16 +41,26 @@ ENROLLMENT_PHRASES: list[str] = [
 ]
 
 
-def record_phrase_to_temp_wav(temp_wav: Path, duration_s: float = 4.0, sample_rate: int = 16000) -> np.ndarray:
-    """Record a single enrollment phrase, trim silence, write temporary WAV, and return trimmed float32 PCM samples."""
+def record_phrase_to_temp_wav(
+    temp_wav: Path,
+    phrase_text: str,
+    base_duration_s: float = 5.5,
+    sample_rate: int = 16000,
+    trim_rms: float = 0.018,
+) -> np.ndarray:
+    """Record a single enrollment phrase with duration scaled to word count so longer phrases are never clipped."""
     if sd is None:
         raise RuntimeError("sounddevice is required for microphone speaker enrollment.")
 
+    word_count = len(phrase_text.split())
+    duration_s = max(base_duration_s, round(1.8 + word_count * 0.36, 1))
     num_samples = int(duration_s * sample_rate)
+
+    print(f"Recording for up to {duration_s:.1f} seconds... Speak naturally now!")
     recording = sd.rec(num_samples, samplerate=sample_rate, channels=1, dtype="float32")
     sd.wait()
     mono = recording[:, 0].copy().astype(np.float32)
-    trimmed = trim_silence_pcm(mono, sample_rate=sample_rate)
+    trimmed = trim_silence_pcm(mono, sample_rate=sample_rate, rms_threshold=trim_rms)
 
     temp_wav.parent.mkdir(parents=True, exist_ok=True)
     pcm_int16 = np.clip(trimmed * 32767.0, -32768, 32767).astype(np.int16)
@@ -73,8 +85,8 @@ def main() -> int:
     parser.add_argument(
         "--duration",
         type=float,
-        default=4.0,
-        help="Recording duration per phrase in seconds (default: 4.0).",
+        default=5.5,
+        help="Minimum recording duration per phrase in seconds (default: 5.5, auto-extended for longer sentences).",
     )
     args = parser.parse_args()
 
@@ -106,11 +118,16 @@ def main() -> int:
             print(f"\n[{idx + 1}/{count}] Please prepare to read aloud:")
             print(f'    "{phrase}"')
             input("Press ENTER when ready to record...")
-            print(f"Recording for {args.duration:.1f} seconds... Speak naturally now!")
 
             temp_wav = temp_dir / f"enroll_phrase_{idx + 1}.wav"
             temp_files.append(temp_wav)
-            pcm = record_phrase_to_temp_wav(temp_wav, duration_s=args.duration, sample_rate=verifier.sample_rate)
+            pcm = record_phrase_to_temp_wav(
+                temp_wav,
+                phrase_text=phrase,
+                base_duration_s=args.duration,
+                sample_rate=verifier.sample_rate,
+                trim_rms=verifier.trim_rms_threshold,
+            )
 
             if pcm.size < int(verifier.sample_rate * 0.5):
                 print("[ERROR] Recording was mostly silence. Please speak clearly near the microphone.")
@@ -119,7 +136,7 @@ def main() -> int:
             emb = verifier.compute_embedding(pcm)
             if emb is None:
                 print(
-                    "[ERROR] Could not extract speaker embedding. Ensure models/sherpa/wespeaker_en_voxceleb_cam++.onnx exists."
+                    "[ERROR] Could not extract speaker embedding. Ensure models/sherpa/wespeaker_en_voxceleb_CAM++.onnx exists."
                 )
                 return 1
             embeddings.append(emb)
@@ -132,7 +149,6 @@ def main() -> int:
         if norm > 1e-8:
             avg_emb /= norm
 
-        # Compute pairwise cosine similarities across the user's own enrollment phrases
         pairwise_scores: list[float] = []
         centroid_scores: list[float] = []
         for i in range(len(embeddings)):
@@ -144,15 +160,15 @@ def main() -> int:
         mean_pair = (sum(pairwise_scores) / len(pairwise_scores)) if pairwise_scores else 1.0
         max_pair = max(pairwise_scores) if pairwise_scores else 1.0
         min_centroid = min(centroid_scores) if centroid_scores else 1.0
-        recommended_thresh = round(max(0.45, min_centroid - 0.12), 2)
 
         print("\n" + "-" * 72)
-        print("SELF-SIMILARITY DIAGNOSTICS (WeSpeaker English VoxCeleb CAM++)")
+        print("OWNER INTRA-SPEAKER SIMILARITY REPORT (WeSpeaker English VoxCeleb CAM++)")
         print(f"Pairwise Cosine Similarity : min={min_pair:.3f} | mean={mean_pair:.3f} | max={max_pair:.3f}")
         print(f"Similarity to Voiceprint   : min={min_centroid:.3f} | mean={sum(centroid_scores)/len(centroid_scores):.3f}")
         print(
-            f"Recommended config.toml    : cosine_threshold = {recommended_thresh:.2f} "
-            f"(currently {verifier.threshold:.2f})"
+            f"Note: Choosing a strict false-accept threshold requires comparing against non-owner (impostor) samples. "
+            f"Your lowest genuine phrase scored {min_centroid:.3f} against the averaged voiceprint "
+            f"(config.toml currently sets cosine_threshold = {verifier.threshold:.2f})."
         )
         print("-" * 72)
 
@@ -161,7 +177,6 @@ def main() -> int:
         return 0
 
     finally:
-        # Strict privacy compliance (Section 1): delete all temporary enrollment recordings
         for tf in temp_files:
             if tf.is_file():
                 try:

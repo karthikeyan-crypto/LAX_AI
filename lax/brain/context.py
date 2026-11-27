@@ -1,4 +1,4 @@
-"""Conversational context manager maintaining short-term turns and placing dynamic mood/memories after history for prefix caching."""
+"""Conversational context manager with strict token budget pruning and post-history dynamic context for KV prefix caching."""
 
 from __future__ import annotations
 
@@ -12,8 +12,15 @@ from lax.memory.db import MemoryDatabase
 from lax.memory.retrieval import MemoryRetriever
 
 
+def estimate_token_count(text: str) -> int:
+    """Conservative token estimator (~3.5 chars/token + message framing overhead) for 1536 context budget enforcement."""
+    if not text:
+        return 0
+    return max(1, len(text) // 3) + 6
+
+
 class ConversationContext:
-    """Manages the sliding window of short-term chat turns and combines persona + memory + emotion."""
+    """Manages the sliding window of short-term chat turns, enforces token budget, and combines persona + memory + emotion."""
 
     def __init__(
         self,
@@ -42,7 +49,7 @@ class ConversationContext:
         audio_pcm: Any = None,
         sample_rate: int = 16000,
     ) -> tuple[PersonaDecision, EmotionSignal, list[dict[str, str]]]:
-        """Build messages with invariant system prompt + cached history + dynamic mood/memory suffix on the current turn."""
+        """Build messages with invariant system prompt + token-budgeted history + dynamic mood/memory suffix on the current turn."""
         emotion = self.emotion_estimator.estimate(user_text, audio_pcm=audio_pcm, sample_rate=sample_rate)
         relevant_memories = self.memory_retriever.retrieve_relevant(user_text)
         decision = self.persona.evaluate_turn(
@@ -51,13 +58,30 @@ class ConversationContext:
             injected_memories=relevant_memories,
         )
 
-        # Dynamic mood, emotion signal, and retrieved memories sit AFTER self._history
-        # so llama-server's KV prefix cache reuses the entire system prompt + prior history!
         augmented_user_content = (
             f"{user_text}\n\n{decision.dynamic_turn_suffix}"
             if decision.dynamic_turn_suffix
             else user_text
         )
+
+        ctx_size = int(self.config.get("llm", "ctx_size", 1536))
+        max_completion = int(self.config.get("llm", "max_tokens", 160))
+        configured_budget = int(self.config.get("llm", "max_prompt_tokens_budget", 1150))
+        prompt_token_budget = min(configured_budget, ctx_size - max_completion - 48)
+
+        fixed_tokens = (
+            estimate_token_count(decision.static_system_prompt)
+            + estimate_token_count(augmented_user_content)
+        )
+
+        # Prune oldest history pairs if total estimated prompt tokens exceed prompt_token_budget
+        while len(self._history) >= 2:
+            history_tokens = sum(estimate_token_count(m["content"]) for m in self._history)
+            if (fixed_tokens + history_tokens) <= prompt_token_budget:
+                break
+            self._history.popleft()
+            if self._history:
+                self._history.popleft()
 
         messages: list[dict[str, str]] = [
             {"role": "system", "content": decision.static_system_prompt},

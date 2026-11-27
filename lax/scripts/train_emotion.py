@@ -4,13 +4,13 @@ Extracts 30-dimensional MFCC, pitch, and RMS energy features using lax.brain.emo
 (no librosa, no PyTorch), performs a speaker-independent train/test split using
 GroupShuffleSplit so no actor appears in both train and test sets, and trains a
 4-class softmax classifier (0=neutral, 1=happiness, 2=sadness, 3=frustration)
-exported as pure numpy weights so scikit-learn is NOT needed at runtime.
+exported as a safe compressed numpy archive (.npz, no pickle) so scikit-learn
+is NOT needed at runtime.
 """
 
 from __future__ import annotations
 
 import argparse
-import pickle
 import sys
 import wave
 from pathlib import Path
@@ -22,14 +22,6 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.preprocessing import StandardScaler
 
 from lax.brain.emotion import compute_mfcc_pitch_energy_features
-
-# Target 4-class mapping: 0 = neutral, 1 = happiness, 2 = sadness, 3 = frustration
-LABEL_NAMES: dict[int, str] = {
-    0: "neutral",
-    1: "happiness",
-    2: "sadness",
-    3: "frustration",
-}
 
 
 def load_wav_mono_16k(wav_path: Path) -> np.ndarray | None:
@@ -64,7 +56,7 @@ def parse_emotion_and_speaker(wav_path: Path) -> tuple[int | None, str]:
     """Parse RAVDESS, CREMA-D, or TESS filename into (4-class label, speaker_id) for speaker-disjoint evaluation."""
     name = wav_path.stem.upper()
 
-    # 1. RAVDESS: 03-01-XX-01-01-01-YY.wav where XX is emotion (01=neutral, 02=calm, 03=happy, 04=sad, 05=angry) and YY is actor ID
+    # 1. RAVDESS: 03-01-XX-01-01-01-YY.wav
     parts = name.split("-")
     if len(parts) == 7 and all(p.isdigit() for p in parts):
         emo_code = parts[2]
@@ -79,7 +71,7 @@ def parse_emotion_and_speaker(wav_path: Path) -> tuple[int | None, str]:
             return 3, speaker_id
         return None, speaker_id
 
-    # 2. CREMA-D: 1001_DFA_HAP_XX.wav where 1001 is actor ID
+    # 2. CREMA-D: 1001_DFA_HAP_XX.wav
     crema_parts = name.split("_")
     if len(crema_parts) >= 3 and crema_parts[0].isdigit():
         speaker_id = f"CREMA_{crema_parts[0]}"
@@ -94,7 +86,7 @@ def parse_emotion_and_speaker(wav_path: Path) -> tuple[int | None, str]:
             return 3, speaker_id
         return None, speaker_id
 
-    # 3. TESS: OAF_back_happy.wav or YAF_back_neutral.wav where OAF / YAF is speaker prefix
+    # 3. TESS: OAF_back_happy.wav or YAF_back_neutral.wav
     tess_speaker = f"TESS_{crema_parts[0]}" if crema_parts else f"TESS_{wav_path.parent.name}"
     if "NEUTRAL" in name or "_NEU_" in name:
         return 0, tess_speaker
@@ -109,7 +101,7 @@ def parse_emotion_and_speaker(wav_path: Path) -> tuple[int | None, str]:
 
 
 def main() -> int:
-    """Train offline 4-class speech emotion classifier with speaker-disjoint split and export numpy weights."""
+    """Train offline 4-class speech emotion classifier with speaker-disjoint split and export safe .npz weights."""
     parser = argparse.ArgumentParser(
         description="Train offline LAX 4-class speech emotion classifier on RAVDESS / CREMA-D / TESS WAV datasets."
     )
@@ -123,8 +115,8 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("models/emotion/speech_emotion_clf.pkl"),
-        help="Output pickle path containing pure numpy weights (default: models/emotion/speech_emotion_clf.pkl).",
+        default=Path("models/emotion/speech_emotion_clf.npz"),
+        help="Output .npz path containing pure numpy arrays (default: models/emotion/speech_emotion_clf.npz).",
     )
     args = parser.parse_args()
 
@@ -189,20 +181,17 @@ def main() -> int:
         )
     )
 
-    runtime_bundle = {
-        "mean": scaler.mean_.astype(np.float32),
-        "std": scaler.scale_.astype(np.float32),
-        "weights": clf.coef_.T.astype(np.float32),  # (30, 4)
-        "bias": clf.intercept_.astype(np.float32),  # (4,)
-        "labels": LABEL_NAMES,
-    }
-
     out_path = args.output.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("wb") as fp:
-        pickle.dump(runtime_bundle, fp)
+    np.savez_compressed(
+        str(out_path),
+        mean=scaler.mean_.astype(np.float32),
+        std=scaler.scale_.astype(np.float32),
+        weights=clf.coef_.T.astype(np.float32),  # (30, 4)
+        bias=clf.intercept_.astype(np.float32),  # (4,)
+    )
 
-    print(f"[SUCCESS] Exported 4-class speaker-disjoint numpy emotion weights to {out_path}")
+    print(f"[SUCCESS] Exported 4-class speaker-disjoint numpy emotion weights (.npz) to {out_path}")
     return 0
 
 

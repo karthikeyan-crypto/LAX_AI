@@ -1,4 +1,4 @@
-"""Speaker verification using sherpa-onnx English/Multilingual SpeakerEmbeddingExtractor (fail-closed) and cosine similarity."""
+"""Speaker verification using sherpa-onnx English WeSpeaker CAM++ SpeakerEmbeddingExtractor (fail-closed) and cosine similarity."""
 
 from __future__ import annotations
 
@@ -49,7 +49,9 @@ class SpeakerVerifier:
         self.logger = logger
         self.enabled: bool = bool(self.config.get("speaker", "enabled", True))
         self.sample_rate: int = int(self.config.get("audio", "sample_rate", 16000))
-        self.threshold: float = float(self.config.get("speaker", "cosine_threshold", 0.62))
+        self.threshold: float = float(self.config.get("speaker", "cosine_threshold", 0.60))
+        self.min_utterance_s: float = float(self.config.get("speaker", "min_utterance_duration_s", 0.35))
+        self.trim_rms_threshold: float = float(self.config.get("audio", "trim_silence_rms_threshold", 0.018))
         self.embedding_path: Path = self.config.resolve_path(
             self.config.get("speaker", "embedding_path", "data/speaker/owner_embedding.npy")
         )
@@ -66,7 +68,7 @@ class SpeakerVerifier:
             self.config.get(
                 "speaker",
                 "model_path",
-                "models/sherpa/wespeaker_en_voxceleb_cam++.onnx",
+                "models/sherpa/wespeaker_en_voxceleb_CAM++.onnx",
             )
         )
         if not model_path.is_file():
@@ -105,8 +107,8 @@ class SpeakerVerifier:
 
     def compute_embedding(self, pcm_samples: np.ndarray) -> np.ndarray | None:
         """Trim silence and extract a normalized speaker embedding vector from 16kHz mono float32 PCM samples."""
-        trimmed = trim_silence_pcm(pcm_samples, sample_rate=self.sample_rate)
-        if trimmed.size < int(self.sample_rate * 0.35):
+        trimmed = trim_silence_pcm(pcm_samples, sample_rate=self.sample_rate, rms_threshold=self.trim_rms_threshold)
+        if trimmed.size < int(self.sample_rate * self.min_utterance_s):
             return None
 
         if self._extractor is not None:
@@ -130,7 +132,6 @@ class SpeakerVerifier:
         if not self.enabled:
             return True, 1.0
 
-        # Fail CLOSED when speaker verification is enabled in config but model or owner_embedding.npy is missing
         if self._owner_embedding is None or self._extractor is None:
             self.logger.warning(
                 "Speaker verification FAILED CLOSED: owner voiceprint (%s) or ONNX model not enrolled.",

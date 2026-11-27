@@ -72,7 +72,7 @@ const PHASE_GROUPS: PhaseGroup[] = [
   },
   {
     phase: 'Phase 7',
-    title: 'Emotional & Conversational Context (4-Class + Speaker-Disjoint)',
+    title: 'Emotional & Conversational Context (4-Class .npz + WordPiece)',
     files: [
       'lax/brain/emotion.py',
       'lax/brain/context.py',
@@ -133,28 +133,34 @@ const OFFICIAL_MODEL_DOWNLOADS = [
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2',
   },
   {
-    component: 'Keyword Spotter Zipformer ("Hey LAX" int8 ONNX)',
-    targetPath: 'models/sherpa/kws-zipformer-en/',
-    size: '14.2 MB',
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2',
+    component: 'English GigaSpeech Keyword Spotter ("Hey LAX" int8 ONNX)',
+    targetPath: 'models/sherpa/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/',
+    size: '14.4 MB',
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2',
   },
   {
     component: 'WeSpeaker English VoxCeleb CAM++ Speaker Verification ONNX',
-    targetPath: 'models/sherpa/wespeaker_en_voxceleb_cam++.onnx',
-    size: '28.1 MB',
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_cam++.onnx',
+    targetPath: 'models/sherpa/wespeaker_en_voxceleb_CAM++.onnx',
+    size: '29.3 MB',
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx',
   },
   {
-    component: 'sherpa-onnx Piper VITS Package (en_US-amy-medium.onnx + tokens.txt + espeak-ng-data)',
+    component: 'sherpa-onnx In-Process Piper VITS Package (en_US-amy-medium.onnx + tokens.txt + espeak-ng-data)',
     targetPath: 'models/piper/ (en_US-amy-medium.onnx, tokens.txt, espeak-ng-data/)',
     size: '64.5 MB',
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-medium.tar.bz2',
   },
   {
-    component: 'Piper TTS Windows x64 Binary (Optional Fallback)',
-    targetPath: 'models/piper/piper.exe',
-    size: '21.8 MB',
-    url: 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip',
+    component: 'Optional MiniLM-L6-v2 int8 ONNX Memory Reranker',
+    targetPath: 'models/memory/all-MiniLM-L6-v2-int8.onnx',
+    size: '23.0 MB',
+    url: 'https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model_quantized.onnx',
+  },
+  {
+    component: 'Optional DistilBERT SST-2 int8 ONNX Text Sentiment Classifier',
+    targetPath: 'models/emotion/text_sentiment_int8.onnx',
+    size: '67.0 MB',
+    url: 'https://huggingface.co/Xenova/distilbert-base-uncased-finetuned-sst-2-english/resolve/main/onnx/model_quantized.onnx',
   },
 ];
 
@@ -370,9 +376,9 @@ export default function App() {
                 <span>Multiprocessing Architecture</span>
                 <Cpu className="w-4 h-4 text-slate-400" />
               </div>
-              <div className="text-lg font-bold font-mono tabular-nums text-slate-100">4 Processes</div>
+              <div className="text-lg font-bold font-mono tabular-nums text-slate-100">3 Child + Main GUI</div>
               <p className="text-xs text-slate-400 mt-1">
-                LAX-Audio, LAX-Speech, LAX-Brain, and Tkinter GUI connected via <code className="text-slate-300">IpcBus</code>.
+                LAX-Audio, LAX-Speech, LAX-Brain, and Main Tkinter GUI connected via <code className="text-slate-300">IpcBus</code>.
               </p>
             </div>
             <div className="p-4 border border-slate-800 rounded-lg bg-slate-900/60">
@@ -394,7 +400,7 @@ export default function App() {
             <div>python -m venv .venv</div>
             <div>.venv\Scripts\activate</div>
             <div>
-              pip install requests sherpa-onnx onnxruntime sounddevice numpy scipy Pillow pycaw psutil pyautogui
+              pip install -r requirements.txt
             </div>
 
             <div className="text-slate-400 pt-2"># 2. Run Phase 0 CPU AVX2 &amp; LLM Benchmark:</div>

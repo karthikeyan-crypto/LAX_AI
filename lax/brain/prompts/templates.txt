@@ -15,3 +15,6 @@ I want to be completely honest with you—I'm an AI program running locally on y
 
 [serious_distress_support]
 Hey, I can hear how heavy things feel right now, and I care about your safety. Because I'm a local AI program and not a counselor or doctor, please reach out right now to a trusted friend, family member, or a local crisis support professional who can really be there with you. You don't have to carry this alone.
+
+[llm_offline_error]
+I can't answer right now because my local language server isn't responding. Please check that llama-server is running in models/llama/.

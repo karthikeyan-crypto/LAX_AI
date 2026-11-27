@@ -22,16 +22,42 @@ from lax.automation.tools import (
 from lax.brain.llm_client import LlamaServerClient
 from lax.core.config import LaxConfig
 
-VOLUME_SET_RE = re.compile(r"\b(?:set|turn|change)?\s*(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?\b", re.I)
-VOLUME_MUTE_RE = re.compile(r"\b(mute|unmute)\s+(?:the\s+)?(?:volume|audio|sound|speakers)\b", re.I)
-OPEN_APP_RE = re.compile(r"\b(?:open|launch|start)\s+(notepad|calculator|explorer|task[ _]manager)\b", re.I)
-OPEN_SITE_RE = re.compile(r"\b(?:open|go to|browse)\s+(github|python[ _]docs|local[ _]docs)\b", re.I)
-SEARCH_FILE_RE = re.compile(
-    r"\b(?:search|find|look)\s+(?:for\s+)?(?:file[s]?\s+(?:named|called)?\s*)?([a-zA-Z0-9_.\-]{2,40})\b",
+# Require an explicit volume-setting verb ("set", "turn", "change", "adjust") so "volume 2 of the book" never triggers
+VOLUME_SET_RE = re.compile(
+    r"\b(?:set|turn|change|adjust)\s+(?:the\s+|my\s+)?(?:system\s+|speaker\s+|windows\s+)?volume\s+(?:to\s+|down\s+to\s+|up\s+to\s+)?(\d{1,3})\s*%?\b",
     re.I,
 )
+VOLUME_MUTE_RE = re.compile(r"\b(mute|unmute)\s+(?:the\s+|my\s+)?(?:volume|audio|sound|speakers)\b", re.I)
+OPEN_APP_RE = re.compile(r"\b(?:open|launch|start)\s+(notepad|calculator|explorer|task[ _]manager)\b", re.I)
+OPEN_SITE_RE = re.compile(r"\b(?:open|go to|browse)\s+(github|python[ _]docs|local[ _]docs)\b", re.I)
 RUN_SCRIPT_RE = re.compile(r"\b(?:run|execute)\s+(?:script\s+)?(check_hardware)\b", re.I)
 SCREENSHOT_RE = re.compile(r"\b(?:take\s+a\s+screenshot|capture\s+screen)\b", re.I)
+
+SEARCH_TRIGGER_RE = re.compile(r"\b(?:search|find|look\s+for)\b", re.I)
+SEARCH_FILLER_WORDS = {
+    "search",
+    "find",
+    "look",
+    "looking",
+    "for",
+    "the",
+    "my",
+    "a",
+    "an",
+    "file",
+    "files",
+    "document",
+    "documents",
+    "named",
+    "called",
+    "in",
+    "on",
+    "computer",
+    "folders",
+    "please",
+    "lax",
+    "hey",
+}
 
 # Exact full-utterance confirmation and cancellation regexes (prevents "I'm not sure" or "okay never mind" from confirming!)
 EXACT_CONFIRM_RE = re.compile(
@@ -43,7 +69,17 @@ EXACT_CANCEL_RE = re.compile(
     re.I,
 )
 
-CONFIRMATION_TIMEOUT_S: float = 15.0
+
+def extract_file_search_query(user_text: str) -> str | None:
+    """Extract the target filename from natural queries like 'search for the file budget' or 'search my files for invoice.pdf'."""
+    lower = user_text.lower()
+    if not ("file" in lower or "document" in lower) or not SEARCH_TRIGGER_RE.search(lower):
+        return None
+    tokens = re.findall(r"[a-zA-Z0-9_.\-]+", user_text)
+    meaningful = [t.strip(".") for t in tokens if t.strip(".").lower() not in SEARCH_FILLER_WORDS and len(t.strip(".")) >= 2]
+    if not meaningful:
+        return None
+    return meaningful[-1]
 
 
 @dataclass
@@ -66,6 +102,9 @@ class ToolRegistry:
         self.enabled: bool = bool(self.config.get("automation", "enabled", True))
         self.require_speaker: bool = bool(self.config.get("automation", "require_speaker_verification", True))
         self.require_confirm: bool = bool(self.config.get("automation", "require_confirmation_for_risky", True))
+        self.confirmation_timeout_s: float = float(self.config.get("automation", "confirmation_timeout_s", 15.0))
+        self.file_search_timeout_s: float = float(self.config.get("automation", "file_search_timeout_s", 2.0))
+        self.file_search_max_files: int = int(self.config.get("automation", "file_search_max_files", 2500))
 
         self.allowlist_path: Path = self.config.resolve_path(
             self.config.get("automation", "allowlist_path", "lax/automation/allowlist.json")
@@ -78,15 +117,38 @@ class ToolRegistry:
             return {}
         return json.loads(self.allowlist_path.read_text(encoding="utf-8"))
 
+    def is_proposal_allowlisted(self, proposal: AutomationProposal) -> bool:
+        """Return True if the proposed tool and target exist in allowlist.json (distinct from runtime execution success)."""
+        t = proposal.tool_name
+        a = proposal.args
+        if t in ("set_volume", "mute_volume", "search_files"):
+            return True
+        if t == "open_app":
+            return str(a.get("app", "")).lower() in self.allowlist.get("applications", {})
+        if t == "open_website":
+            return str(a.get("site", "")).lower() in self.allowlist.get("websites", {})
+        if t == "run_script":
+            return str(a.get("script", "")).lower() in self.allowlist.get("scripts", {})
+        if t == "desktop_action":
+            return str(a.get("action", "")) in self.allowlist.get("desktop_actions", [])
+        return False
+
     @property
     def has_pending_confirmation(self) -> bool:
         """Return True if a risky action is awaiting confirmation and has not expired (15-second timeout)."""
         if self._pending_proposal is None:
             return False
-        if (time.monotonic() - self._pending_proposal.created_at) > CONFIRMATION_TIMEOUT_S:
+        if (time.monotonic() - self._pending_proposal.created_at) > self.confirmation_timeout_s:
             expired = self._pending_proposal
             self._pending_proposal = None
-            self.audit.record(expired.tool_name, expired.args, False, False, True, "EXPIRED_15S_TIMEOUT")
+            self.audit.record(
+                expired.tool_name,
+                expired.args,
+                False,
+                False,
+                self.is_proposal_allowlisted(expired),
+                "EXPIRED_15S_TIMEOUT",
+            )
             return False
         return True
 
@@ -136,17 +198,18 @@ class ToolRegistry:
                 "desktop_action", {"action": "take_screenshot"}, False, "Take a desktop screenshot"
             )
 
-        if "search" in cleaned.lower() and "file" in cleaned.lower():
-            m_file = SEARCH_FILE_RE.search(cleaned)
-            if m_file:
-                q = m_file.group(1)
-                return AutomationProposal("search_files", {"query": q}, False, f"Search local files for '{q}'")
+        file_query = extract_file_search_query(cleaned)
+        if file_query:
+            return AutomationProposal(
+                "search_files", {"query": file_query}, False, f"Search local files for '{file_query}'"
+            )
 
         # 2. Grammar-constrained LLM fallback only when an explicit automation verb is present
         action_verbs = (
-            "volume",
-            "open",
-            "launch",
+            "set volume",
+            "change volume",
+            "open ",
+            "launch ",
             "search file",
             "find file",
             "run script",
@@ -171,15 +234,20 @@ class ToolRegistry:
 
     def stage_or_execute(self, proposal: AutomationProposal, speaker_verified: bool) -> tuple[bool, str]:
         """Enforce speaker verification and risky-action confirmation before running any tool."""
+        allowlisted = self.is_proposal_allowlisted(proposal)
         if self.require_speaker and not speaker_verified:
-            self.audit.record(proposal.tool_name, proposal.args, False, False, False, "DENIED_SPEAKER_UNVERIFIED")
+            self.audit.record(proposal.tool_name, proposal.args, False, False, allowlisted, "DENIED_SPEAKER_UNVERIFIED")
             return False, "I can only perform computer actions when I verify your voice."
+
+        if not allowlisted:
+            self.audit.record(proposal.tool_name, proposal.args, speaker_verified, False, False, "DENIED_NOT_IN_ALLOWLIST")
+            return False, f"Sorry, '{proposal.tool_name}' with those parameters is not in my allowlist."
 
         if self.require_confirm and proposal.is_risky:
             self._pending_proposal = proposal
             return (
                 False,
-                f"Just to be safe—do you want me to {proposal.summary_prompt}? Say 'yes confirm' within 15 seconds or click Confirm on screen.",
+                f"Just to be safe—do you want me to {proposal.summary_prompt}? Say 'yes confirm' within {int(self.confirmation_timeout_s)} seconds or click Confirm on screen.",
             )
 
         return self._execute_now(proposal, speaker_verified=speaker_verified, user_confirmed=True)
@@ -190,6 +258,7 @@ class ToolRegistry:
             return None
 
         proposal = self._pending_proposal
+        allowlisted = self.is_proposal_allowlisted(proposal)
         cleaned = reply_text.strip()
 
         if EXACT_CONFIRM_RE.match(cleaned):
@@ -200,7 +269,7 @@ class ToolRegistry:
                     proposal.args,
                     False,
                     True,
-                    False,
+                    allowlisted,
                     "DENIED_CONFIRMATION_SPEAKER_UNVERIFIED",
                 )
                 return False, "I couldn't verify your voice on the confirmation, so I cancelled that action."
@@ -208,7 +277,7 @@ class ToolRegistry:
 
         if EXACT_CANCEL_RE.match(cleaned):
             self._pending_proposal = None
-            self.audit.record(proposal.tool_name, proposal.args, speaker_verified, False, True, "CANCELLED_BY_OWNER")
+            self.audit.record(proposal.tool_name, proposal.args, speaker_verified, False, allowlisted, "CANCELLED_BY_OWNER")
             return False, "Okay, I cancelled that action."
 
         # Any other phrase (e.g. "I'm not sure", "okay never mind") cancels the pending risky proposal safely
@@ -218,7 +287,7 @@ class ToolRegistry:
             proposal.args,
             speaker_verified,
             False,
-            True,
+            allowlisted,
             f"CANCELLED_AMBIGUOUS_REPLY:{cleaned[:40]}",
         )
         return False, "Since that wasn't an exact confirmation, I cancelled the pending action to stay safe."
@@ -229,9 +298,10 @@ class ToolRegistry:
         speaker_verified: bool,
         user_confirmed: bool,
     ) -> tuple[bool, str]:
-        """Execute an allowlisted tool and write an audit log entry."""
+        """Execute an allowlisted tool and write an audit log entry recording allowlist status and execution outcome."""
         t = proposal.tool_name
         a = proposal.args
+        allowlisted = self.is_proposal_allowlisted(proposal)
         ok = False
         msg = "That action is not on my allowlist."
 
@@ -244,19 +314,25 @@ class ToolRegistry:
         elif t == "open_website":
             ok, msg = open_allowlisted_website(str(a.get("site", "")), self.allowlist)
         elif t == "search_files":
-            ok, msg = search_local_files(str(a.get("query", "")), self.allowlist)
+            ok, msg = search_local_files(
+                str(a.get("query", "")),
+                self.allowlist,
+                timeout_s=self.file_search_timeout_s,
+                max_visited_files=self.file_search_max_files,
+            )
         elif t == "run_script":
             ok, msg = run_allowlisted_script(str(a.get("script", "")), self.allowlist, self.config.project_root)
         elif t == "desktop_action":
             save_dir = self.config.resolve_path("data/screenshots")
             ok, msg = perform_desktop_action(str(a.get("action", "")), self.allowlist, save_dir)
 
+        outcome_tag = f"{'EXECUTED_OK' if ok else 'EXECUTION_FAILED'}:{msg}"
         self.audit.record(
             tool_name=t,
             args=a,
             speaker_verified=speaker_verified,
             confirmed=user_confirmed,
-            allowed=ok,
-            outcome=msg,
+            allowed=allowlisted,
+            outcome=outcome_tag,
         )
         return ok, msg

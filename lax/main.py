@@ -1,10 +1,10 @@
 """Phase 14: LAX Full Multiprocessing Integration & Optimization Entrypoint.
 
-Coordinates four dedicated processes connected via multiprocessing queues:
-1. Audio Process  (capture, 1s pre-roll ring buffer, Silero VAD, wake word "Hey LAX", speaker verification, barge-in, playback)
-2. Speech Process (streaming ASR via sherpa-onnx, in-process Piper VITS TTS via sherpa-onnx)
-3. Brain Process  (threaded llama-server turn worker, sentence-counted SPEAKING state, persona, emotion, SQLite FTS5 memory, automation)
-4. GUI Process    (Tkinter desktop window + pre-composited layered PNG avatar with lip-sync)
+Coordinates 3 child processes (`LAX-Audio`, `LAX-Speech`, `LAX-Brain`) plus the main GUI process connected via multiprocessing queues:
+1. LAX-Audio  (capture, short post-wake tail buffer, Silero VAD, English GigaSpeech KWS "Hey LAX", speaker verification, barge-in, persistent OutputStream playback)
+2. LAX-Speech (streaming ASR with partial text emission via sherpa-onnx, in-process Piper VITS TTS via sherpa-onnx)
+3. LAX-Brain  (threaded llama-server turn worker, turn-tagged sentence accounting, background idle consolidation, persona, emotion, SQLite FTS5 memory, automation)
+4. Main GUI   (Tkinter desktop window + Voice Activity Indicator meter + pre-composited layered PNG avatar with lip-sync)
 """
 
 from __future__ import annotations
@@ -45,14 +45,17 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
 
     current_state = LaxState.IDLE
     latest_playback_rms: float = 0.0
-    # Wait up to 4.5s for speech to START after "Hey LAX"; once speaking starts, Silero VAD waits until user finishes
+    idle_poll_s: float = max(0.01, float(config.get("app", "idle_poll_ms", 25)) / 1000.0)
+    # Wait up to silence_timeout_s for speech to START after "Hey LAX"; once speaking starts, Silero VAD waits until user finishes
     silence_timeout_s: float = max(2.5, float(config.get("audio", "silence_timeout_ms", 900)) / 1000.0 * 4.5)
     listening_entered_at: float = 0.0
     speech_detected_since_wake: bool = False
+    last_mic_level_emit: float = 0.0
 
-    # 1-second pre-roll ring buffer (~34 frames @ 30ms/frame) so first words after "Hey LAX" are never clipped
+    # Short post-wake tail buffer (default 220ms) so seamless speech right after "Hey LAX" is captured without feeding the full wake phrase into VAD
     frame_ms = max(10, int(config.get("audio", "frame_duration_ms", 30)))
-    preroll_maxlen = max(15, int(1000 / frame_ms))
+    preroll_ms = max(0, int(config.get("audio", "preroll_ms", 220)))
+    preroll_maxlen = max(1, int(preroll_ms / frame_ms)) if preroll_ms > 0 else 1
     preroll_ring: deque[np.ndarray] = deque(maxlen=preroll_maxlen)
 
     def on_loudness(rms: float) -> None:
@@ -67,8 +70,11 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
         evt = EventType.PLAYBACK_STARTED if is_playing else EventType.PLAYBACK_FINISHED
         bus.safe_put(bus.brain_queue, IpcMessage(event=evt, source="audio"))
 
-    def on_sentence_done() -> None:
-        bus.safe_put(bus.brain_queue, IpcMessage(event=EventType.SENTENCE_PLAYED, source="audio"))
+    def on_sentence_done(turn_id: int) -> None:
+        bus.safe_put(
+            bus.brain_queue,
+            IpcMessage(event=EventType.SENTENCE_PLAYED, source="audio", payload={"turn_id": turn_id}),
+        )
 
     playback = AudioPlayback(
         config,
@@ -110,76 +116,62 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
                             speech_detected_since_wake = False
                 elif msg.event == EventType.TTS_AUDIO_CHUNK:
                     pcm_bytes = msg.payload.get("pcm_bytes", b"")
+                    chunk_turn_id = int(msg.payload.get("turn_id", 0))
                     if pcm_bytes:
                         pcm_arr = np.frombuffer(pcm_bytes, dtype=np.float32)
-                        playback.enqueue_pcm(pcm_arr)
-                elif msg.event in (EventType.TTS_STOP_CLEAR, EventType.BARGE_IN_TRIGGERED):
+                        playback.enqueue_pcm(pcm_arr, turn_id=chunk_turn_id)
+                elif msg.event == EventType.TTS_STOP_CLEAR:
+                    new_tid = msg.payload.get("turn_id")
+                    playback.stop_and_clear(new_turn_id=int(new_tid) if new_tid is not None else None)
+                elif msg.event == EventType.BARGE_IN_TRIGGERED:
                     playback.stop_and_clear()
                 elif msg.event == EventType.SETTINGS_UPDATED:
                     capture.muted = bool(msg.payload.get("mic_muted", False))
                     barge_in.headphone_mode = bool(msg.payload.get("headphone_mode", False))
 
             # 2. Read next microphone frame
-            frame = capture.read_frame(timeout=0.03)
+            frame = capture.read_frame(timeout=idle_poll_s)
             if frame is None:
                 continue
+
+            now = time.monotonic()
+            mic_rms = float(np.sqrt(np.mean(np.square(frame)))) if frame.size > 0 else 0.0
+            if now - last_mic_level_emit >= 0.10:
+                last_mic_level_emit = now
+                bus.safe_put(
+                    bus.gui_queue,
+                    IpcMessage(
+                        event=EventType.MIC_LEVEL,
+                        source="audio",
+                        payload={
+                            "rms": mic_rms,
+                            "speech_active": current_state in (LaxState.WAKE, LaxState.LISTENING) and speech_detected_since_wake,
+                        },
+                    ),
+                )
 
             # 3. Dispatch according to current state
             if current_state == LaxState.IDLE:
                 preroll_ring.append(frame)
-                if wakeword.is_ready:
-                    if wakeword.accept_frame(frame):
-                        # Switch local audio state to LISTENING immediately without waiting for IPC roundtrip
-                        current_state = LaxState.LISTENING
-                        listening_entered_at = time.monotonic()
-                        speech_detected_since_wake = False
-                        vad.reset()
-                        # Feed 1-second pre-roll ring buffer into VAD so seamless speech right after "Hey LAX" is never clipped
-                        for pre_frame in preroll_ring:
-                            is_act, _ = vad.process_frame(pre_frame)
-                            if is_act:
-                                speech_detected_since_wake = True
-                        preroll_ring.clear()
-                        bus.safe_put(bus.brain_queue, IpcMessage(event=EventType.WAKE_DETECTED, source="audio"))
-                else:
-                    _, completed_utt = vad.process_frame(frame)
-                    if completed_utt is not None:
-                        verified, score = speaker.verify_utterance(completed_utt)
-                        if verified:
-                            bus.safe_put(
-                                bus.speech_queue,
-                                IpcMessage(
-                                    event=EventType.AUDIO_UTTERANCE_READY,
-                                    source="audio",
-                                    payload={
-                                        "pcm_bytes": completed_utt.tobytes(),
-                                        "speaker_verified": True,
-                                        "cosine_score": score,
-                                        "require_wake_prefix": True,
-                                    },
-                                ),
-                            )
-                        else:
-                            reason = (
-                                "Voice not enrolled (run enroll_speaker.py)"
-                                if not speaker.embedding_path.is_file()
-                                else f"Cosine score {score:.2f} below {speaker.threshold:.2f}"
-                            )
-                            bus.safe_put(
-                                bus.gui_queue,
-                                IpcMessage(
-                                    event=EventType.SPEAKER_REJECTED,
-                                    source="audio",
-                                    payload={"cosine_score": score, "reason": reason},
-                                ),
-                            )
+                if wakeword.is_ready and wakeword.accept_frame(frame):
+                    # Switch local audio state to LISTENING immediately without waiting for IPC roundtrip
+                    current_state = LaxState.LISTENING
+                    listening_entered_at = time.monotonic()
+                    speech_detected_since_wake = False
+                    vad.reset()
+                    # Seed VAD with the brief 220ms tail buffer without marking speech_detected_since_wake True yet,
+                    # so saying only "Hey LAX" followed by silence still triggers the post-wake silence timeout.
+                    for pre_frame in preroll_ring:
+                        vad.process_frame(pre_frame)
+                    preroll_ring.clear()
+                    bus.safe_put(bus.brain_queue, IpcMessage(event=EventType.WAKE_DETECTED, source="audio"))
 
             elif current_state in (LaxState.WAKE, LaxState.LISTENING):
                 is_active, completed_utt = vad.process_frame(frame)
                 if is_active:
                     speech_detected_since_wake = True
 
-                if completed_utt is not None:
+                if completed_utt is not None and speech_detected_since_wake:
                     listening_entered_at = 0.0
                     verified, score = speaker.verify_utterance(completed_utt)
                     if verified:
@@ -192,7 +184,6 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
                                     "pcm_bytes": completed_utt.tobytes(),
                                     "speaker_verified": True,
                                     "cosine_score": score,
-                                    "require_wake_prefix": False,
                                 },
                             ),
                         )
@@ -223,7 +214,7 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
                     and listening_entered_at > 0.0
                     and (time.monotonic() - listening_entered_at) >= silence_timeout_s
                 ):
-                    # Only time out if NO speech started within silence_timeout_s after "Hey LAX"
+                    # Only time out if NO post-wake speech started within silence_timeout_s after "Hey LAX"
                     logger.info("No speech started within %.1fs after wake word; returning to IDLE.", silence_timeout_s)
                     vad.reset()
                     current_state = LaxState.IDLE
@@ -244,22 +235,31 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
 
 
 def run_speech_process(config_path: Path, bus: IpcBus) -> None:
-    """Dedicated Speech Process: imports only ASR, in-process Piper TTS, and stateless wake prefix matcher."""
+    """Dedicated Speech Process: imports only ASR, in-process Piper TTS, and stateless wake prefix stripper."""
     import numpy as np
 
     from lax.audio.asr import StreamingAsr
     from lax.audio.tts import PiperTtsEngine
-    from lax.audio.wakeword import match_wake_transcript_prefix
+    from lax.audio.wakeword import strip_leading_wake_phrase
 
     config = LaxConfig(config_path)
     logger = setup_logger("speech", config)
     logger.info("Speech process started (PID=%d).", os.getpid())
 
+    idle_poll_s: float = max(0.01, float(config.get("app", "idle_poll_ms", 25)) / 1000.0)
     asr = StreamingAsr(config, logger)
     tts = PiperTtsEngine(config, logger)
 
+    def emit_partial(partial_text: str) -> None:
+        cleaned_p = strip_leading_wake_phrase(partial_text)
+        if cleaned_p:
+            bus.safe_put(
+                bus.gui_queue,
+                IpcMessage(event=EventType.ASR_PARTIAL_TEXT, source="speech", payload={"text": cleaned_p}),
+            )
+
     while not bus.shutdown_event.is_set():
-        msg = bus.safe_get(bus.speech_queue, timeout=0.05)
+        msg = bus.safe_get(bus.speech_queue, timeout=idle_poll_s)
         if msg is None:
             continue
 
@@ -270,25 +270,19 @@ def run_speech_process(config_path: Path, bus: IpcBus) -> None:
         if msg.event == EventType.AUDIO_UTTERANCE_READY:
             pcm_bytes: bytes = msg.payload.get("pcm_bytes", b"")
             verified: bool = bool(msg.payload.get("speaker_verified", False))
-            require_wake: bool = bool(msg.payload.get("require_wake_prefix", False))
             if not pcm_bytes:
                 continue
 
             pcm = np.frombuffer(pcm_bytes, dtype=np.float32)
-            transcript = asr.transcribe_utterance(pcm)
+            raw_transcript = asr.transcribe_utterance(pcm, on_partial=emit_partial)
+            transcript = strip_leading_wake_phrase(raw_transcript)
             if not transcript:
-                # Empty ASR transcript -> tell brain to return to IDLE
+                # Empty ASR transcript (or user only said "Hey LAX") -> tell brain to return to IDLE
                 bus.safe_put(
                     bus.brain_queue,
                     IpcMessage(event=EventType.VAD_SPEECH_END, source="speech", payload={"timeout": True}),
                 )
                 continue
-
-            if require_wake:
-                woke, cleaned = match_wake_transcript_prefix(transcript)
-                if not woke:
-                    continue
-                transcript = cleaned or "Hey LAX"
 
             bus.safe_put(
                 bus.gui_queue,
@@ -309,8 +303,12 @@ def run_speech_process(config_path: Path, bus: IpcBus) -> None:
 
         elif msg.event == EventType.TTS_SYNTHESIZE:
             sentence = str(msg.payload.get("sentence", "")).strip()
+            turn_id = int(msg.payload.get("turn_id", 0))
             if not sentence:
-                bus.safe_put(bus.brain_queue, IpcMessage(event=EventType.SENTENCE_PLAYED, source="speech"))
+                bus.safe_put(
+                    bus.brain_queue,
+                    IpcMessage(event=EventType.SENTENCE_PLAYED, source="speech", payload={"turn_id": turn_id}),
+                )
                 continue
             pcm_out = tts.synthesize_sentence(sentence)
             if pcm_out.size > 0:
@@ -319,12 +317,15 @@ def run_speech_process(config_path: Path, bus: IpcBus) -> None:
                     IpcMessage(
                         event=EventType.TTS_AUDIO_CHUNK,
                         source="speech",
-                        payload={"pcm_bytes": pcm_out.tobytes()},
+                        payload={"pcm_bytes": pcm_out.tobytes(), "turn_id": turn_id},
                     ),
                 )
             else:
                 # If TTS is not configured on disk, mark this emitted sentence as played immediately
-                bus.safe_put(bus.brain_queue, IpcMessage(event=EventType.SENTENCE_PLAYED, source="speech"))
+                bus.safe_put(
+                    bus.brain_queue,
+                    IpcMessage(event=EventType.SENTENCE_PLAYED, source="speech", payload={"turn_id": turn_id}),
+                )
 
     logger.info("Speech process stopped.")
 
@@ -333,6 +334,7 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
     """Dedicated Brain Process: runs event loop on main thread and LLM generation in a worker thread for instant barge-in."""
     import numpy as np
 
+    from lax.audio.wakeword import strip_leading_wake_phrase
     from lax.automation.audit import AutomationAuditLogger
     from lax.automation.registry import ToolRegistry
     from lax.brain.context import ConversationContext
@@ -374,48 +376,86 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
     tool_registry = ToolRegistry(config, audit_logger)
 
     turn_generation_active = threading.Event()
+    consolidation_active = threading.Event()
     turn_worker: threading.Thread | None = None
 
-    # Exact sentence accounting so LAX stays in SPEAKING until every emitted sentence has finished playing
+    # Turn-tagged sentence accounting so stale in-flight audio never corrupts the active turn's counters
     sentence_lock = threading.Lock()
+    current_turn_id: int = 0
     sentences_emitted: int = 0
     sentences_played: int = 0
 
+    idle_poll_s: float = max(0.01, float(config.get("app", "idle_poll_ms", 25)) / 1000.0)
+    speak_greeting_on_wake: bool = bool(config.get("persona", "speak_greeting_on_wake", False))
     last_ram_check = 0.0
     last_consolidation_check = time.monotonic()
     consolidation_interval_s = float(config.get("memory", "consolidation_idle_seconds", 180))
-    # 20-second backstop watchdog in Brain so long spoken commands (8-15s) are never cut off by the Brain
-    brain_listening_watchdog_s: float = 20.0
+    brain_listening_watchdog_s: float = float(config.get("app", "listening_watchdog_s", 20.0))
+    brain_speaking_watchdog_s: float = float(config.get("app", "speaking_watchdog_s", 35.0))
 
-    def reset_sentence_counters() -> None:
-        nonlocal sentences_emitted, sentences_played
+    def start_new_turn() -> int:
+        nonlocal current_turn_id, sentences_emitted, sentences_played
         with sentence_lock:
+            current_turn_id += 1
             sentences_emitted = 0
             sentences_played = 0
+            tid = current_turn_id
+        bus.safe_put(
+            bus.audio_queue,
+            IpcMessage(event=EventType.TTS_STOP_CLEAR, source="brain", payload={"turn_id": tid}),
+        )
+        return tid
 
-    def emit_assistant_sentence(sentence: str) -> None:
+    def emit_assistant_sentence(sentence: str, turn_id: int) -> None:
         nonlocal sentences_emitted
         with sentence_lock:
+            if turn_id != current_turn_id:
+                return
             sentences_emitted += 1
         bus.safe_put(
             bus.gui_queue,
-            IpcMessage(event=EventType.LLM_SENTENCE_READY, source="brain", payload={"sentence": sentence}),
+            IpcMessage(
+                event=EventType.LLM_SENTENCE_READY,
+                source="brain",
+                payload={"sentence": sentence, "turn_id": turn_id},
+            ),
         )
         bus.safe_put(
             bus.speech_queue,
-            IpcMessage(event=EventType.TTS_SYNTHESIZE, source="brain", payload={"sentence": sentence}),
+            IpcMessage(
+                event=EventType.TTS_SYNTHESIZE,
+                source="brain",
+                payload={"sentence": sentence, "turn_id": turn_id},
+            ),
         )
 
     def check_speaking_complete() -> bool:
         with sentence_lock:
             return not turn_generation_active.is_set() and sentences_played >= sentences_emitted
 
-    def handle_owner_turn_worker(user_text: str, speaker_verified: bool, pcm_bytes: bytes = b"") -> None:
+    def transition_after_speaking_done(reason: str) -> None:
+        """Return to LISTENING if a risky automation confirmation is waiting for 'yes confirm', else IDLE."""
+        if tool_registry.has_pending_confirmation:
+            safe_transition(LaxState.LISTENING, f"{reason} (awaiting spoken confirmation)")
+        else:
+            safe_transition(LaxState.IDLE, reason)
+
+    def run_consolidation_background() -> None:
+        """Background daemon worker for idle memory consolidation so the Brain event loop never blocks."""
+        consolidation_active.set()
+        try:
+            if memory_consolidator.run_idle_consolidation() > 0:
+                bus.safe_put(bus.gui_queue, IpcMessage(event=EventType.MEMORY_UPDATED, source="brain"))
+        except Exception as exc:
+            logger.warning("Background idle consolidation error: %s", exc)
+        finally:
+            consolidation_active.clear()
+
+    def handle_owner_turn_worker(user_text: str, speaker_verified: bool, pcm_bytes: bytes, turn_id: int) -> None:
         """Worker thread executing a single conversational or automation turn so main loop can interrupt at any millisecond."""
-        reset_sentence_counters()
         turn_generation_active.set()
         try:
-            cleaned = user_text.strip()
+            cleaned = strip_leading_wake_phrase(user_text.strip())
             if not cleaned:
                 safe_transition(LaxState.IDLE, "Empty user turn")
                 return
@@ -428,7 +468,7 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
                 if conf_res is not None:
                     _, reply_msg = conf_res
                     safe_transition(LaxState.SPEAKING, "Speaking confirmation outcome")
-                    emit_assistant_sentence(reply_msg)
+                    emit_assistant_sentence(reply_msg, turn_id)
                     return
 
             # 2. Check voice memory deletion ("forget that")
@@ -436,7 +476,7 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
             if forget_reply is not None:
                 bus.safe_put(bus.gui_queue, IpcMessage(event=EventType.MEMORY_UPDATED, source="brain"))
                 safe_transition(LaxState.SPEAKING, "Speaking memory deletion confirmation")
-                emit_assistant_sentence(forget_reply)
+                emit_assistant_sentence(forget_reply, turn_id)
                 return
 
             # 3. Check rule-first / grammar-constrained desktop automation
@@ -453,16 +493,17 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
                         ),
                     )
                 safe_transition(LaxState.SPEAKING, "Speaking automation response")
-                emit_assistant_sentence(reply_msg)
+                emit_assistant_sentence(reply_msg, turn_id)
                 return
 
-            # 4. Extract immediate owner preferences/facts into SQLite FTS5
-            if memory_consolidator.extract_immediate_facts(cleaned) > 0:
-                bus.safe_put(bus.gui_queue, IpcMessage(event=EventType.MEMORY_UPDATED, source="brain"))
-
-            # 5. Evaluate emotion, retrieve 3-5 memories, and build persona prompt
+            # 4. Evaluate emotion, retrieve 3-5 memories, and build persona prompt (checked BEFORE fact extraction!)
             audio_arr = np.frombuffer(pcm_bytes, dtype=np.float32) if pcm_bytes else None
             decision, emotion_sig, messages = context.build_turn_messages(cleaned, audio_pcm=audio_arr)
+
+            # 5. Extract immediate owner preferences/facts into SQLite FTS5 only on non-distress turns
+            if not decision.is_distress:
+                if memory_consolidator.extract_immediate_facts(cleaned) > 0:
+                    bus.safe_put(bus.gui_queue, IpcMessage(event=EventType.MEMORY_UPDATED, source="brain"))
 
             bus.safe_put(
                 bus.gui_queue,
@@ -483,17 +524,19 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
 
             if decision.fixed_reply is not None:
                 collected_sentences.append(decision.fixed_reply)
-                emit_assistant_sentence(decision.fixed_reply)
+                emit_assistant_sentence(decision.fixed_reply, turn_id)
             elif llm_client.is_healthy():
                 for sentence in llm_client.stream_chat_sentences(messages):
-                    if fsm.state in (LaxState.INTERRUPTED, LaxState.LISTENING):
+                    with sentence_lock:
+                        aborted = turn_id != current_turn_id
+                    if aborted or fsm.state in (LaxState.INTERRUPTED, LaxState.LISTENING):
                         break
                     collected_sentences.append(sentence)
-                    emit_assistant_sentence(sentence)
+                    emit_assistant_sentence(sentence, turn_id)
             else:
-                fallback = persona.get_greeting()
-                collected_sentences.append(fallback)
-                emit_assistant_sentence(fallback)
+                offline_reply = persona.get_llm_offline_reply()
+                collected_sentences.append(offline_reply)
+                emit_assistant_sentence(offline_reply, turn_id)
 
             if collected_sentences:
                 context.record_completed_turn(
@@ -508,7 +551,7 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
         finally:
             turn_generation_active.clear()
             if check_speaking_complete() and fsm.state == LaxState.SPEAKING:
-                safe_transition(LaxState.IDLE, "All emitted sentences finished playing")
+                transition_after_speaking_done("All emitted sentences finished playing")
 
     try:
         while not bus.shutdown_event.is_set():
@@ -524,7 +567,12 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
                         IpcMessage(
                             event=EventType.RAM_WARNING,
                             source="brain",
-                            payload={"rss_mb": health.lax_rss_mb, "avail_mb": health.system_available_mb},
+                            payload={
+                                "rss_mb": health.lax_rss_mb,
+                                "avail_mb": health.system_available_mb,
+                                "is_warning": health.is_warning,
+                                "is_critical": health.is_critical,
+                            },
                         ),
                     )
                     if health.is_critical:
@@ -535,34 +583,44 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
                         )
                         context.clear_short_term()
 
-                # 2. Long 20-second backstop watchdog in Brain (Audio Process decides normal 4.5s initial silence timeout)
+                # 2. Long LISTENING and SPEAKING backstop watchdogs in Brain
                 if (
                     fsm.state in (LaxState.WAKE, LaxState.LISTENING)
                     and not turn_generation_active.is_set()
                     and fsm.seconds_in_current_state >= brain_listening_watchdog_s
                 ):
-                    logger.info("Brain 20s LISTENING watchdog reached; returning to IDLE.")
-                    safe_transition(LaxState.IDLE, "20s LISTENING watchdog")
+                    logger.info("Brain %.1fs LISTENING watchdog reached; returning to IDLE.", brain_listening_watchdog_s)
+                    safe_transition(LaxState.IDLE, "LISTENING watchdog")
 
-                # 3. Idle memory consolidation (only when IDLE and no worker is active)
+                if (
+                    fsm.state == LaxState.SPEAKING
+                    and not turn_generation_active.is_set()
+                    and fsm.seconds_in_current_state >= brain_speaking_watchdog_s
+                ):
+                    logger.warning("Brain %.1fs SPEAKING watchdog reached; forcing return from SPEAKING.", brain_speaking_watchdog_s)
+                    transition_after_speaking_done("SPEAKING watchdog")
+
+                # 3. Idle memory consolidation in a background daemon thread so wake/barge-in events never wait
                 if (
                     fsm.state == LaxState.IDLE
                     and not turn_generation_active.is_set()
+                    and not consolidation_active.is_set()
                     and fsm.seconds_in_current_state >= 30.0
                     and (now - last_consolidation_check) >= consolidation_interval_s
                 ):
                     last_consolidation_check = now
-                    if memory_consolidator.run_idle_consolidation() > 0:
-                        bus.safe_put(bus.gui_queue, IpcMessage(event=EventType.MEMORY_UPDATED, source="brain"))
+                    threading.Thread(target=run_consolidation_background, daemon=True).start()
 
-                msg = bus.safe_get(bus.brain_queue, timeout=0.04)
+                msg = bus.safe_get(bus.brain_queue, timeout=idle_poll_s)
                 if msg is None:
                     continue
 
                 if msg.event == EventType.WAKE_DETECTED:
                     llm_client.cancel_generation()
-                    reset_sentence_counters()
+                    tid = start_new_turn()
                     safe_transition(LaxState.WAKE, "Wake word 'Hey LAX' detected")
+                    if speak_greeting_on_wake:
+                        emit_assistant_sentence(persona.get_greeting(), tid)
                     safe_transition(LaxState.LISTENING, "Listening for owner utterance")
 
                 elif msg.event == EventType.VAD_SPEECH_END and msg.payload.get("timeout"):
@@ -575,17 +633,18 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
 
                 elif msg.event == EventType.BARGE_IN_TRIGGERED:
                     llm_client.cancel_generation()
-                    reset_sentence_counters()
                     bus.drain_queue(bus.speech_queue)
-                    bus.safe_put(bus.audio_queue, IpcMessage(event=EventType.TTS_STOP_CLEAR, source="brain"))
+                    start_new_turn()
                     safe_transition(LaxState.INTERRUPTED, "Owner barge-in interrupt")
                     safe_transition(LaxState.LISTENING, "Listening after barge-in")
 
                 elif msg.event == EventType.SENTENCE_PLAYED:
+                    played_tid = int(msg.payload.get("turn_id", current_turn_id))
                     with sentence_lock:
-                        sentences_played += 1
+                        if played_tid == current_turn_id:
+                            sentences_played += 1
                     if check_speaking_complete() and fsm.state == LaxState.SPEAKING:
-                        safe_transition(LaxState.IDLE, "All emitted sentences played")
+                        transition_after_speaking_done("All emitted sentences played")
 
                 elif msg.event in (EventType.ASR_FINAL_TEXT, EventType.USER_TEXT_INPUT):
                     text = str(msg.payload.get("text", ""))
@@ -594,15 +653,14 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
 
                     if turn_generation_active.is_set() or fsm.state == LaxState.SPEAKING:
                         llm_client.cancel_generation()
-                        reset_sentence_counters()
                         bus.drain_queue(bus.speech_queue)
-                        bus.safe_put(bus.audio_queue, IpcMessage(event=EventType.TTS_STOP_CLEAR, source="brain"))
                         if turn_worker is not None and turn_worker.is_alive():
                             turn_worker.join(timeout=1.0)
 
+                    tid = start_new_turn()
                     turn_worker = threading.Thread(
                         target=handle_owner_turn_worker,
-                        args=(text, verified, pcm_bytes),
+                        args=(text, verified, pcm_bytes, tid),
                         daemon=True,
                     )
                     turn_worker.start()
@@ -623,7 +681,7 @@ def run_brain_process(config_path: Path, bus: IpcBus, root_pid: int) -> None:
 
 
 def main() -> int:
-    """Launch LAX's multiprocess architecture with lazy per-process imports and open the Tkinter desktop companion window."""
+    """Launch LAX's multiprocess architecture (3 child processes + main GUI process) with lazy per-process imports."""
     mp.freeze_support()
     root_pid = os.getpid()
     config_path = Path("lax/config.toml").resolve()

@@ -12,7 +12,14 @@ from typing import Any
 
 
 def _get_pycaw_volume_interface() -> Any:
-    """Acquire pycaw IAudioEndpointVolume using EndpointVolume property first, falling back to Activate()."""
+    """Initialize COM on the calling worker thread and acquire pycaw IAudioEndpointVolume."""
+    try:
+        import comtypes  # type: ignore[import-not-found]
+
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore[import-not-found]
 
     devices = AudioUtilities.GetSpeakers()
@@ -81,28 +88,54 @@ def open_allowlisted_website(site_key: str, allowlist: dict[str, Any]) -> tuple[
         return False, f"I couldn't open the browser for {site_key}: {exc}"
 
 
-def search_local_files(query: str, allowlist: dict[str, Any], max_results: int = 5) -> tuple[bool, str]:
-    """Search local files inside allowlisted user folders (Documents, Desktop, Downloads) with a strict 2.0s deadline."""
+def _resolve_search_directories(roots: list[str]) -> list[Path]:
+    """Resolve user folders including Windows OneDrive-redirected Documents/Desktop directories."""
+    home = Path.home()
+    candidate_bases: list[Path] = [home]
+    for env_key in ("OneDriveConsumer", "OneDrive", "OneDriveCommercial"):
+        env_val = os.environ.get(env_key)
+        if env_val:
+            od_path = Path(env_val)
+            if od_path.is_dir() and od_path not in candidate_bases:
+                candidate_bases.append(od_path)
+
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for base in candidate_bases:
+        for folder_name in roots:
+            target = (base / folder_name).resolve()
+            if target.is_dir() and target not in seen:
+                seen.add(target)
+                resolved.append(target)
+    return resolved
+
+
+def search_local_files(
+    query: str,
+    allowlist: dict[str, Any],
+    max_results: int = 5,
+    timeout_s: float = 2.0,
+    max_visited_files: int = 2500,
+) -> tuple[bool, str]:
+    """Search local files inside allowlisted user folders (including OneDrive redirection) with a strict deadline."""
     cleaned_q = query.strip().lower()
     if not cleaned_q:
         return False, "Tell me the name of the file you want me to search for."
 
     roots: list[str] = allowlist.get("search_roots", ["Documents", "Desktop", "Downloads"])
-    home = Path.home()
+    search_dirs = _resolve_search_directories(roots)
     matches: list[Path] = []
-    deadline: float = time.monotonic() + 2.0
+    deadline: float = time.monotonic() + float(timeout_s)
     visited_files: int = 0
-    max_visited_files: int = 2500
+    limit_reached: bool = False
     skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "AppData"}
 
-    for folder_name in roots:
-        root_dir = (home / folder_name).resolve()
-        if not root_dir.is_dir():
-            continue
+    for root_dir in search_dirs:
         try:
             for dirpath, dirnames, filenames in os.walk(root_dir):
                 dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
                 if time.monotonic() >= deadline or visited_files >= max_visited_files:
+                    limit_reached = True
                     break
                 for fname in filenames:
                     visited_files += 1
@@ -111,15 +144,21 @@ def search_local_files(query: str, allowlist: dict[str, Any], max_results: int =
                         if len(matches) >= max_results:
                             break
                     if visited_files >= max_visited_files or time.monotonic() >= deadline:
+                        limit_reached = True
                         break
-                if len(matches) >= max_results or time.monotonic() >= deadline or visited_files >= max_visited_files:
+                if len(matches) >= max_results or limit_reached:
                     break
         except PermissionError:
             continue
-        if len(matches) >= max_results or time.monotonic() >= deadline or visited_files >= max_visited_files:
+        if len(matches) >= max_results or limit_reached:
             break
 
     if not matches:
+        if limit_reached:
+            return (
+                True,
+                f"I searched the first {visited_files:,} files before hitting the time/file safety limit and didn't find '{query}' yet.",
+            )
         return True, f"I searched your allowed folders, but I didn't find any file matching '{query}'."
 
     formatted = ", ".join(m.name for m in matches)
