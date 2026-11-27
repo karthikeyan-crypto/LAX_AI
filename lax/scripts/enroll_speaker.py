@@ -1,8 +1,9 @@
 """Phase 9: Speaker Enrollment Script for LAX.
 
-Records 5 to 10 short phrases from the owner's microphone, extracts speaker embeddings
-using sherpa-onnx, averages and L2-normalizes them, saves data/speaker/owner_embedding.npy,
-and immediately deletes any temporary enrollment audio files per Section 1 privacy rules.
+Records 5 to 10 short phrases from the owner's microphone, trims leading/trailing silence,
+extracts speaker embeddings using sherpa-onnx (wespeaker_en_voxceleb_cam++.onnx), averages
+and L2-normalizes them, saves data/speaker/owner_embedding.npy, and immediately deletes
+all temporary enrollment audio files per Section 1 privacy rules.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from lax.audio.speaker import SpeakerVerifier
+from lax.audio.speaker import SpeakerVerifier, trim_silence_pcm
 from lax.core.config import LaxConfig
 from lax.core.logging import setup_logger
 
@@ -39,7 +40,7 @@ ENROLLMENT_PHRASES: list[str] = [
 
 
 def record_phrase_to_temp_wav(temp_wav: Path, duration_s: float = 4.0, sample_rate: int = 16000) -> np.ndarray:
-    """Record a single enrollment phrase, write temporary WAV, and return float32 PCM samples."""
+    """Record a single enrollment phrase, trim silence, write temporary WAV, and return trimmed float32 PCM samples."""
     if sd is None:
         raise RuntimeError("sounddevice is required for microphone speaker enrollment.")
 
@@ -47,16 +48,17 @@ def record_phrase_to_temp_wav(temp_wav: Path, duration_s: float = 4.0, sample_ra
     recording = sd.rec(num_samples, samplerate=sample_rate, channels=1, dtype="float32")
     sd.wait()
     mono = recording[:, 0].copy().astype(np.float32)
+    trimmed = trim_silence_pcm(mono, sample_rate=sample_rate)
 
     temp_wav.parent.mkdir(parents=True, exist_ok=True)
-    pcm_int16 = np.clip(mono * 32767.0, -32768, 32767).astype(np.int16)
+    pcm_int16 = np.clip(trimmed * 32767.0, -32768, 32767).astype(np.int16)
     with wave.open(str(temp_wav), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(pcm_int16.tobytes())
 
-    return mono
+    return trimmed
 
 
 def main() -> int:
@@ -94,7 +96,7 @@ def main() -> int:
     temp_files: list[Path] = []
 
     print("=" * 72)
-    print(f"LAX OWNER VOICE ENROLLMENT ({count} PHRASES)")
+    print(f"LAX OWNER VOICE ENROLLMENT ({count} PHRASES — SILENCE TRIMMED)")
     print("Temporary recordings will be deleted immediately after embedding is saved.")
     print("=" * 72)
 
@@ -110,12 +112,20 @@ def main() -> int:
             temp_files.append(temp_wav)
             pcm = record_phrase_to_temp_wav(temp_wav, duration_s=args.duration, sample_rate=verifier.sample_rate)
 
+            if pcm.size < int(verifier.sample_rate * 0.5):
+                print("[ERROR] Recording was mostly silence. Please speak clearly near the microphone.")
+                return 1
+
             emb = verifier.compute_embedding(pcm)
             if emb is None:
-                print("[ERROR] Could not extract speaker embedding. Ensure sherpa-onnx speaker model is present.")
+                print(
+                    "[ERROR] Could not extract speaker embedding. Ensure models/sherpa/wespeaker_en_voxceleb_cam++.onnx exists."
+                )
                 return 1
             embeddings.append(emb)
-            print(f"    -> Captured embedding #{idx + 1} (norm={np.linalg.norm(emb):.3f})")
+            print(
+                f"    -> Captured silence-trimmed phrase #{idx + 1} ({pcm.size / verifier.sample_rate:.2f}s voiced, norm={np.linalg.norm(emb):.3f})"
+            )
 
         avg_emb = np.mean(np.stack(embeddings, axis=0), axis=0).astype(np.float32)
         norm = float(np.linalg.norm(avg_emb))

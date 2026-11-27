@@ -14,8 +14,13 @@ interface PhaseGroup {
 
 const PHASE_GROUPS: PhaseGroup[] = [
   {
+    phase: 'Repository Root',
+    title: 'README, Requirements, License & Git Ignore',
+    files: ['README.md', 'requirements.txt', 'LICENSE', '.gitignore', 'lax/__init__.py'],
+  },
+  {
     phase: 'Phase 0',
-    title: 'Hardware AVX2 & LLM Benchmark',
+    title: 'Hardware AVX2 & LLM Benchmark (Full History)',
     files: ['lax/scripts/benchmark.py'],
   },
   {
@@ -52,7 +57,7 @@ const PHASE_GROUPS: PhaseGroup[] = [
   },
   {
     phase: 'Phase 5, 6, 8, 9 & 10',
-    title: 'Voice Output (Piper), ASR, VAD, Wake Word, Speaker & Barge-In',
+    title: 'In-Process Piper TTS, ASR, VAD, Wake Word, Speaker & Barge-In',
     files: [
       'lax/audio/capture.py',
       'lax/audio/playback.py',
@@ -67,7 +72,7 @@ const PHASE_GROUPS: PhaseGroup[] = [
   },
   {
     phase: 'Phase 7',
-    title: 'Emotional & Conversational Context (MFCC/Pitch/Energy + ONNX)',
+    title: 'Emotional & Conversational Context (4-Class + Speaker-Disjoint)',
     files: [
       'lax/brain/emotion.py',
       'lax/brain/context.py',
@@ -76,7 +81,7 @@ const PHASE_GROUPS: PhaseGroup[] = [
   },
   {
     phase: 'Phase 11',
-    title: 'Desktop Automation (Allowlist, Rule-First Registry, pycaw, Audit)',
+    title: 'Desktop Automation (Allowlist, Exact Confirmation, 15s Timeout, Audit)',
     files: [
       'lax/automation/allowlist.json',
       'lax/automation/audit.py',
@@ -134,22 +139,22 @@ const OFFICIAL_MODEL_DOWNLOADS = [
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2',
   },
   {
-    component: '3D-Speaker ERes2Net Speaker Verification ONNX',
-    targetPath: 'models/sherpa/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
-    size: '26.4 MB',
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+    component: 'WeSpeaker English VoxCeleb CAM++ Speaker Verification ONNX',
+    targetPath: 'models/sherpa/wespeaker_en_voxceleb_cam++.onnx',
+    size: '28.1 MB',
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_cam++.onnx',
   },
   {
-    component: 'Piper TTS Windows x64 Binary',
-    targetPath: 'models/piper/piper.exe',
-    size: '21.8 MB',
-    url: 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip',
-  },
-  {
-    component: 'Piper Voice Model (en_US-amy-medium ONNX + JSON)',
+    component: 'Piper Voice Model (en_US-amy-medium ONNX + sherpa-onnx VITS)',
     targetPath: 'models/piper/en_US-amy-medium.onnx',
     size: '63.2 MB',
     url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx',
+  },
+  {
+    component: 'Piper TTS Windows x64 Binary (Optional Fallback)',
+    targetPath: 'models/piper/piper.exe',
+    size: '21.8 MB',
+    url: 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip',
   },
 ];
 

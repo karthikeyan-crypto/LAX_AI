@@ -1,4 +1,4 @@
-"""Speaker verification using sherpa-onnx SpeakerEmbeddingExtractor and cosine similarity threshold."""
+"""Speaker verification using sherpa-onnx English/Multilingual SpeakerEmbeddingExtractor (fail-closed) and cosine similarity."""
 
 from __future__ import annotations
 
@@ -16,8 +16,33 @@ except ImportError:
     sherpa_onnx = None  # type: ignore[assignment]
 
 
+def trim_silence_pcm(pcm_samples: np.ndarray, sample_rate: int = 16000, rms_threshold: float = 0.018) -> np.ndarray:
+    """Trim leading and trailing silence frames (20ms windows) from a mono float32 PCM array."""
+    if pcm_samples.size == 0:
+        return pcm_samples
+
+    frame_len = max(160, int(sample_rate * 0.02))
+    num_frames = pcm_samples.shape[0] // frame_len
+    if num_frames <= 1:
+        return pcm_samples
+
+    active_indices: list[int] = []
+    for idx in range(num_frames):
+        chunk = pcm_samples[idx * frame_len : (idx + 1) * frame_len]
+        rms = float(np.sqrt(np.mean(chunk**2) + 1e-10))
+        if rms >= rms_threshold:
+            active_indices.append(idx)
+
+    if not active_indices:
+        return np.zeros(0, dtype=np.float32)
+
+    first_frame = max(0, active_indices[0] - 1)
+    last_frame = min(num_frames, active_indices[-1] + 2)
+    return pcm_samples[first_frame * frame_len : last_frame * frame_len].astype(np.float32)
+
+
 class SpeakerVerifier:
-    """Verifies that the utterance following 'Hey LAX' belongs to the enrolled owner."""
+    """Verifies that the utterance following 'Hey LAX' belongs to the enrolled owner (fails closed if model/voiceprint missing)."""
 
     def __init__(self, config: LaxConfig, logger: logging.Logger) -> None:
         self.config = config
@@ -41,11 +66,11 @@ class SpeakerVerifier:
             self.config.get(
                 "speaker",
                 "model_path",
-                "models/sherpa/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+                "models/sherpa/wespeaker_en_voxceleb_cam++.onnx",
             )
         )
         if not model_path.is_file():
-            self.logger.info("Speaker embedding ONNX model not found at %s.", model_path)
+            self.logger.warning("Speaker embedding ONNX model not found at %s (verification will fail closed).", model_path)
             return
 
         try:
@@ -79,14 +104,15 @@ class SpeakerVerifier:
             return False
 
     def compute_embedding(self, pcm_samples: np.ndarray) -> np.ndarray | None:
-        """Extract a normalized speaker embedding vector from 16kHz mono float32 PCM samples."""
-        if pcm_samples.size < int(self.sample_rate * 0.4):
+        """Trim silence and extract a normalized speaker embedding vector from 16kHz mono float32 PCM samples."""
+        trimmed = trim_silence_pcm(pcm_samples, sample_rate=self.sample_rate)
+        if trimmed.size < int(self.sample_rate * 0.35):
             return None
 
         if self._extractor is not None:
             try:
                 stream = self._extractor.create_stream()
-                stream.accept_waveform(self.sample_rate, pcm_samples.tolist())
+                stream.accept_waveform(self.sample_rate, trimmed.tolist())
                 stream.input_finished()
                 if self._extractor.is_ready(stream):
                     raw_emb = np.array(self._extractor.compute(stream), dtype=np.float32)
@@ -100,14 +126,17 @@ class SpeakerVerifier:
         return None
 
     def verify_utterance(self, pcm_samples: np.ndarray) -> tuple[bool, float]:
-        """Verify utterance against owner embedding using cosine similarity. Runs only after wake word or barge-in."""
+        """Verify utterance against owner embedding using cosine similarity. Fails CLOSED if model or voiceprint is missing."""
         if not self.enabled:
             return True, 1.0
 
+        # Fail CLOSED when speaker verification is enabled in config but model or owner_embedding.npy is missing
         if self._owner_embedding is None or self._extractor is None:
-            # If enrollment hasn't been completed yet, log and permit local interaction
-            self.logger.debug("Owner speaker embedding or ONNX model not enrolled yet; bypassing check.")
-            return True, 1.0
+            self.logger.warning(
+                "Speaker verification FAILED CLOSED: owner voiceprint (%s) or ONNX model not enrolled.",
+                self.embedding_path,
+            )
+            return False, 0.0
 
         candidate = self.compute_embedding(pcm_samples)
         if candidate is None or candidate.shape != self._owner_embedding.shape:

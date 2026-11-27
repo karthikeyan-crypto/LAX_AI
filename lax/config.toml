@@ -52,7 +52,7 @@ keywords_threshold = 0.25
 
 [speaker]
 enabled = true
-model_path = "models/sherpa/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+model_path = "models/sherpa/wespeaker_en_voxceleb_cam++.onnx"
 embedding_path = "data/speaker/owner_embedding.npy"
 enrollment_temp_dir = "data/speaker/temp_enrollment"
 cosine_threshold = 0.62
@@ -71,6 +71,8 @@ num_threads = 2
 piper_binary = "models/piper/piper.exe"
 model_path = "models/piper/en_US-amy-medium.onnx"
 config_path = "models/piper/en_US-amy-medium.onnx.json"
+tokens_path = "models/piper/tokens.txt"
+espeak_data_dir = "models/piper/espeak-ng-data"
 sample_rate = 22050
 length_scale = 0.96
 noise_scale = 0.667

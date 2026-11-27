@@ -20,12 +20,12 @@ class LaxState(str, enum.Enum):
 
 
 ALLOWED_TRANSITIONS: dict[LaxState, set[LaxState]] = {
-    LaxState.IDLE: {LaxState.WAKE, LaxState.LISTENING, LaxState.THINKING},
-    LaxState.WAKE: {LaxState.LISTENING, LaxState.IDLE},
-    LaxState.LISTENING: {LaxState.THINKING, LaxState.IDLE},
-    LaxState.THINKING: {LaxState.SPEAKING, LaxState.INTERRUPTED, LaxState.IDLE},
-    LaxState.SPEAKING: {LaxState.INTERRUPTED, LaxState.IDLE, LaxState.LISTENING},
-    LaxState.INTERRUPTED: {LaxState.IDLE, LaxState.LISTENING},
+    LaxState.IDLE: {LaxState.WAKE, LaxState.LISTENING, LaxState.THINKING, LaxState.INTERRUPTED},
+    LaxState.WAKE: {LaxState.LISTENING, LaxState.THINKING, LaxState.INTERRUPTED, LaxState.IDLE},
+    LaxState.LISTENING: {LaxState.WAKE, LaxState.THINKING, LaxState.INTERRUPTED, LaxState.IDLE},
+    LaxState.THINKING: {LaxState.SPEAKING, LaxState.INTERRUPTED, LaxState.LISTENING, LaxState.IDLE},
+    LaxState.SPEAKING: {LaxState.THINKING, LaxState.INTERRUPTED, LaxState.LISTENING, LaxState.IDLE},
+    LaxState.INTERRUPTED: {LaxState.IDLE, LaxState.WAKE, LaxState.LISTENING, LaxState.THINKING},
 }
 
 

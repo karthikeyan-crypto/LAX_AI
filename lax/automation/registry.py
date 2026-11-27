@@ -1,10 +1,11 @@
-"""Rule-first intent matcher + grammar-constrained LLM tool registry enforcing allowlist, confirmation, and audit logging."""
+"""Rule-first intent matcher + grammar-constrained LLM tool registry enforcing allowlist, exact confirmation, 15s expiry, and speaker verification."""
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,24 @@ VOLUME_SET_RE = re.compile(r"\b(?:set|turn|change)?\s*(?:the\s+)?volume\s+(?:to\
 VOLUME_MUTE_RE = re.compile(r"\b(mute|unmute)\s+(?:the\s+)?(?:volume|audio|sound|speakers)\b", re.I)
 OPEN_APP_RE = re.compile(r"\b(?:open|launch|start)\s+(notepad|calculator|explorer|task[ _]manager)\b", re.I)
 OPEN_SITE_RE = re.compile(r"\b(?:open|go to|browse)\s+(github|python[ _]docs|local[ _]docs)\b", re.I)
-SEARCH_FILE_RE = re.compile(r"\b(?:search|find|look)\s+(?:for\s+)?(?:file[s]?\s+(?:named|called)?\s*)?([a-zA-Z0-9_.\-]{2,40})\b", re.I)
+SEARCH_FILE_RE = re.compile(
+    r"\b(?:search|find|look)\s+(?:for\s+)?(?:file[s]?\s+(?:named|called)?\s*)?([a-zA-Z0-9_.\-]{2,40})\b",
+    re.I,
+)
 RUN_SCRIPT_RE = re.compile(r"\b(?:run|execute)\s+(?:script\s+)?(check_hardware)\b", re.I)
 SCREENSHOT_RE = re.compile(r"\b(?:take\s+a\s+screenshot|capture\s+screen)\b", re.I)
+
+# Exact full-utterance confirmation and cancellation regexes (prevents "I'm not sure" or "okay never mind" from confirming!)
+EXACT_CONFIRM_RE = re.compile(
+    r"^\s*(?:yes|yes\s+please|yes\s+confirm|confirm|confirm\s+action|approve|do\s+it|go\s+ahead)\s*[.!]?\s*$",
+    re.I,
+)
+EXACT_CANCEL_RE = re.compile(
+    r"^\s*(?:no|no\s+thanks|no\s+cancel|cancel|stop|abort|never\s*mind|don't|do\s+not)\s*[.!]?\s*$",
+    re.I,
+)
+
+CONFIRMATION_TIMEOUT_S: float = 15.0
 
 
 @dataclass
@@ -38,6 +54,7 @@ class AutomationProposal:
     args: dict[str, Any]
     is_risky: bool
     summary_prompt: str
+    created_at: float = field(default_factory=time.monotonic)
 
 
 class ToolRegistry:
@@ -63,8 +80,15 @@ class ToolRegistry:
 
     @property
     def has_pending_confirmation(self) -> bool:
-        """Return True if a risky action is awaiting spoken or GUI confirmation."""
-        return self._pending_proposal is not None
+        """Return True if a risky action is awaiting confirmation and has not expired (15-second timeout)."""
+        if self._pending_proposal is None:
+            return False
+        if (time.monotonic() - self._pending_proposal.created_at) > CONFIRMATION_TIMEOUT_S:
+            expired = self._pending_proposal
+            self._pending_proposal = None
+            self.audit.record(expired.tool_name, expired.args, False, False, True, "EXPIRED_15S_TIMEOUT")
+            return False
+        return True
 
     def match_intent(self, user_text: str, llm_client: LlamaServerClient | None = None) -> AutomationProposal | None:
         """Match computer action intent with rules first; only use grammar-constrained LLM if rules notice an action cue."""
@@ -82,7 +106,9 @@ class ToolRegistry:
         m_mute = VOLUME_MUTE_RE.search(cleaned)
         if m_mute:
             is_mute = m_mute.group(1).lower() == "mute"
-            return AutomationProposal("mute_volume", {"mute": is_mute}, False, f"{'Mute' if is_mute else 'Unmute'} audio")
+            return AutomationProposal(
+                "mute_volume", {"mute": is_mute}, False, f"{'Mute' if is_mute else 'Unmute'} audio"
+            )
 
         m_app = OPEN_APP_RE.search(cleaned)
         if m_app:
@@ -106,7 +132,9 @@ class ToolRegistry:
             return AutomationProposal("run_script", {"script": s_key}, risky, f"Run approved script '{s_key}'")
 
         if SCREENSHOT_RE.search(cleaned):
-            return AutomationProposal("desktop_action", {"action": "take_screenshot"}, False, "Take a desktop screenshot")
+            return AutomationProposal(
+                "desktop_action", {"action": "take_screenshot"}, False, "Take a desktop screenshot"
+            )
 
         if "search" in cleaned.lower() and "file" in cleaned.lower():
             m_file = SEARCH_FILE_RE.search(cleaned)
@@ -115,7 +143,16 @@ class ToolRegistry:
                 return AutomationProposal("search_files", {"query": q}, False, f"Search local files for '{q}'")
 
         # 2. Grammar-constrained LLM fallback only when an explicit automation verb is present
-        action_verbs = ("volume", "open", "launch", "search file", "find file", "run script", "screenshot", "minimize")
+        action_verbs = (
+            "volume",
+            "open",
+            "launch",
+            "search file",
+            "find file",
+            "run script",
+            "screenshot",
+            "minimize",
+        )
         if llm_client is not None and any(v in cleaned.lower() for v in action_verbs) and llm_client.is_healthy():
             sys_prompt = (
                 "Map the user request to an approved tool JSON object: "
@@ -142,28 +179,49 @@ class ToolRegistry:
             self._pending_proposal = proposal
             return (
                 False,
-                f"Just to be safe—do you want me to {proposal.summary_prompt}? Say 'yes confirm' or click Confirm on screen.",
+                f"Just to be safe—do you want me to {proposal.summary_prompt}? Say 'yes confirm' within 15 seconds or click Confirm on screen.",
             )
 
         return self._execute_now(proposal, speaker_verified=speaker_verified, user_confirmed=True)
 
     def handle_confirmation_reply(self, reply_text: str, speaker_verified: bool) -> tuple[bool, str] | None:
-        """Process spoken or GUI confirmation ('yes' / 'no') for a staged risky action."""
-        if self._pending_proposal is None:
+        """Process exact spoken or GUI confirmation within 15 seconds while re-checking speaker verification."""
+        if not self.has_pending_confirmation or self._pending_proposal is None:
             return None
 
         proposal = self._pending_proposal
-        lower = reply_text.strip().lower()
-        if any(w in lower for w in ("yes", "confirm", "do it", "approve", "sure", "okay")):
+        cleaned = reply_text.strip()
+
+        if EXACT_CONFIRM_RE.match(cleaned):
             self._pending_proposal = None
+            if self.require_speaker and not speaker_verified:
+                self.audit.record(
+                    proposal.tool_name,
+                    proposal.args,
+                    False,
+                    True,
+                    False,
+                    "DENIED_CONFIRMATION_SPEAKER_UNVERIFIED",
+                )
+                return False, "I couldn't verify your voice on the confirmation, so I cancelled that action."
             return self._execute_now(proposal, speaker_verified=speaker_verified, user_confirmed=True)
 
-        if any(w in lower for w in ("no", "cancel", "stop", "abort", "don't")):
+        if EXACT_CANCEL_RE.match(cleaned):
             self._pending_proposal = None
             self.audit.record(proposal.tool_name, proposal.args, speaker_verified, False, True, "CANCELLED_BY_OWNER")
             return False, "Okay, I cancelled that action."
 
-        return None
+        # Any other phrase (e.g. "I'm not sure", "okay never mind") cancels the pending risky proposal safely
+        self._pending_proposal = None
+        self.audit.record(
+            proposal.tool_name,
+            proposal.args,
+            speaker_verified,
+            False,
+            True,
+            f"CANCELLED_AMBIGUOUS_REPLY:{cleaned[:40]}",
+        )
+        return False, "Since that wasn't an exact confirmation, I cancelled the pending action to stay safe."
 
     def _execute_now(
         self,

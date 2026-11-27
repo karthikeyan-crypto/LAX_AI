@@ -1,4 +1,4 @@
-"""Idle-time memory consolidation and rule-based + LLM fact extraction."""
+"""Idle-time memory consolidation (exclusively from Owner lines) and rule-based + LLM fact extraction."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ FORGET_VOICE_PATTERN = re.compile(
 
 
 class MemoryConsolidator:
-    """Extracts facts in real time and summarizes older chat turns during idle periods."""
+    """Extracts facts in real time and summarizes older Owner chat turns during idle periods."""
 
     def __init__(
         self,
@@ -68,24 +68,25 @@ class MemoryConsolidator:
         return saved
 
     def run_idle_consolidation(self) -> int:
-        """Summarize unconsolidated chat history into durable facts while LAX is IDLE."""
-        rows = self.db.fetch_unconsolidated_chats(limit=20)
+        """Summarize unconsolidated OWNER chat statements into durable facts while LAX is IDLE (ignoring LAX's own lines)."""
+        rows = self.db.fetch_unconsolidated_chats(limit=24)
         if len(rows) < 6:
             return 0
 
         chat_ids = [r[0] for r in rows]
-        transcript_lines = [f"{role}: {msg}" for _, role, msg in rows]
-        transcript = "\n".join(transcript_lines)
+        # Filter strictly to role == 'user' so LAX's own affectionate/teasing lines are never saved as facts about the Owner!
+        owner_statements = [f"Owner: {msg}" for _, role, msg in rows if role.lower() == "user" and len(msg.strip()) > 6]
 
         facts_added = 0
-        if self.llm_client.is_healthy():
+        if owner_statements and self.llm_client.is_healthy():
+            transcript = "\n".join(owner_statements)
             prompt = [
                 {
                     "role": "system",
                     "content": (
                         "Extract up to 2 durable facts about the Owner (preferences, projects, important events) "
-                        "from the conversation below. Output one short bullet line per fact starting with '- '. "
-                        "If no durable facts exist, output 'NONE'."
+                        "strictly from the Owner's statements below. Output one short bullet line per fact starting "
+                        "with '- Owner '. If no durable facts exist, output 'NONE'."
                     ),
                 },
                 {"role": "user", "content": transcript},
@@ -94,7 +95,7 @@ class MemoryConsolidator:
             full_text = " ".join(summary_sentences)
             for line in full_text.splitlines():
                 cleaned = line.strip().lstrip("-*").strip()
-                if cleaned and cleaned.upper() != "NONE" and len(cleaned) > 8:
+                if cleaned and cleaned.upper() != "NONE" and len(cleaned) > 10:
                     emb = self.retriever.encode_for_storage(cleaned)
                     self.db.add_memory(
                         content=cleaned,
@@ -105,5 +106,5 @@ class MemoryConsolidator:
                     facts_added += 1
 
         self.db.mark_chats_consolidated(chat_ids)
-        self.logger.info("Idle consolidation processed %d chat rows (%d facts saved).", len(chat_ids), facts_added)
+        self.logger.info("Idle consolidation processed %d chat rows (%d owner facts saved).", len(chat_ids), facts_added)
         return facts_added

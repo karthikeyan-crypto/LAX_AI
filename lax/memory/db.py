@@ -1,11 +1,13 @@
-"""SQLite3 database manager with FTS5 search and voice/GUI memory correction ('forget that')."""
+"""SQLite3 database manager with FTS5 search, clean connection closing, and voice/GUI memory correction ('forget that')."""
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 from lax.core.config import LaxConfig
 
@@ -25,7 +27,7 @@ class MemoryRecord:
 
 
 class MemoryDatabase:
-    """SQLite3 wrapper managing long-term owner memories and conversation history."""
+    """SQLite3 wrapper managing long-term owner memories and conversation history with automatic connection closing."""
 
     def __init__(self, config: LaxConfig) -> None:
         self.config = config
@@ -38,10 +40,16 @@ class MemoryDatabase:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a SQLite3 connection that commits on success and always calls conn.close() on exit."""
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         schema_sql = self.schema_path.read_text(encoding="utf-8")
@@ -120,7 +128,7 @@ class MemoryDatabase:
         cleaned = query_topic.strip()
         with self._connect() as conn:
             if cleaned:
-                safe_q = '"' + cleaned.replace('"', ' ') + '"'
+                safe_q = '"' + cleaned.replace('"', " ") + '"'
                 rows = conn.execute(
                     """
                     SELECT m.id FROM memories m
@@ -171,10 +179,20 @@ class MemoryDatabase:
         ]
 
     def search_fts(self, fts_query: str, limit: int = 15) -> list[MemoryRecord]:
-        """Run an FTS5 BM25 query against stored memories."""
-        tokens = [t for t in "".join(c if c.isalnum() else " " for c in fts_query).split() if len(t) > 2]
+        """Run an FTS5 BM25 query against stored memories. Returns [] if the query has no meaningful content tokens."""
+        stopwords = {
+            "the", "and", "for", "that", "this", "with", "you", "your", "are", "was",
+            "were", "have", "has", "had", "not", "but", "what", "how", "why", "who",
+            "when", "where", "can", "will", "just", "hey", "lax", "okay", "yes", "yeah",
+        }
+        tokens = [
+            t.lower()
+            for t in "".join(c if c.isalnum() else " " for c in fts_query).split()
+            if len(t) > 2 and t.lower() not in stopwords
+        ]
+        # Short filler replies like "ok", "yes", "hey lax" have no content tokens -> do NOT pull in unrelated memories!
         if not tokens:
-            return self.list_all_memories(limit=limit)
+            return []
 
         match_expr = " OR ".join(f'"{t}"' for t in tokens[:8])
         with self._connect() as conn:

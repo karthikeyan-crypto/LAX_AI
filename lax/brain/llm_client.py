@@ -1,4 +1,4 @@
-"""Local llama-server (llama.cpp) HTTP client with prompt caching, sentence streaming, cancellation, and JSON schema grammar."""
+"""Local llama-server (llama.cpp) HTTP client with prompt caching, UTF-8 sentence streaming, fragment merging, emoji stripping, and JSON schema grammar."""
 
 from __future__ import annotations
 
@@ -9,13 +9,28 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, IO, Iterator
 
 import requests
 
 from lax.core.config import LaxConfig
 
-SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+# Split on sentence-ending punctuation, avoiding splitting right after "..." ellipsis
+SENTENCE_SPLIT_RE = re.compile(r"(?<!\.\.)(?<=[.!?])\s+")
+
+# Strip emojis / pictographs before sending text to Piper TTS while allowing normal ASCII + Latin punctuation
+EMOJI_STRIP_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "]+",
+    flags=re.UNICODE,
+)
+
+MIN_SENTENCE_CHARS: int = 18
+MIN_SENTENCE_WORDS: int = 3
 
 TOOL_CALL_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -28,24 +43,33 @@ TOOL_CALL_JSON_SCHEMA: dict[str, Any] = {
 }
 
 
+def sanitize_for_tts(text: str) -> str:
+    """Strip emojis and normalize whitespace before passing a sentence to Piper TTS."""
+    no_emoji = EMOJI_STRIP_RE.sub("", text)
+    return re.sub(r"\s+", " ", no_emoji).strip()
+
+
 class LlamaServerClient:
-    """Manages the local llama-server process and streams responses over 127.0.0.1."""
+    """Manages the local llama-server process and streams UTF-8 responses over 127.0.0.1."""
 
     def __init__(self, config: LaxConfig, logger: logging.Logger) -> None:
         self.config = config
         self.logger = logger
         self._proc: subprocess.Popen[bytes] | None = None
+        self._log_fp: IO[bytes] | None = None
         self._cancel_event = threading.Event()
+        self._active_resp: requests.Response | None = None
+        self._resp_lock = threading.Lock()
         self._session = requests.Session()
 
         host: str = str(self.config.get("llm", "host", "127.0.0.1"))
         port: int = int(self.config.get("llm", "port", 8080))
-        if host != "127.0.0.1" and host != "localhost":
+        if host not in ("127.0.0.1", "localhost"):
             raise ValueError("LAX must run 100% offline. llama-server host must be 127.0.0.1.")
         self.base_url: str = f"http://{host}:{port}"
 
     def start_server(self) -> bool:
-        """Launch llama-server.exe if not already listening on 127.0.0.1."""
+        """Launch llama-server.exe redirecting stderr to a log file so OS pipe buffers never deadlock."""
         if self.is_healthy():
             self.logger.info("llama-server is already running at %s", self.base_url)
             return True
@@ -71,6 +95,11 @@ class LlamaServerClient:
         threads: int = int(self.config.get("llm", "threads", 3))
         batch_size: int = int(self.config.get("llm", "batch_size", 256))
 
+        log_dir: Path = self.config.resolve_path(self.config.get("app", "log_dir", "data/logs"))
+        log_dir.mkdir(parents=True, exist_ok=True)
+        server_log_path: Path = log_dir / "llama_server.log"
+        self._log_fp = server_log_path.open("ab")
+
         cmd: list[str] = [
             str(server_bin),
             "--model",
@@ -89,22 +118,17 @@ class LlamaServerClient:
             "0",
         ]
 
-        self.logger.info("Starting llama-server: %s", " ".join(cmd))
+        self.logger.info("Starting llama-server (logging to %s): %s", server_log_path, " ".join(cmd))
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=self._log_fp,
         )
 
         deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline:
             if self._proc.poll() is not None:
-                err_text = (
-                    self._proc.stderr.read().decode("utf-8", errors="replace")
-                    if self._proc.stderr
-                    else ""
-                )
-                self.logger.error("llama-server exited prematurely: %s", err_text[:300])
+                self.logger.error("llama-server exited prematurely. Check %s", server_log_path)
                 return False
             if self.is_healthy():
                 self.logger.info("llama-server ready at %s", self.base_url)
@@ -115,7 +139,8 @@ class LlamaServerClient:
         return False
 
     def stop_server(self) -> None:
-        """Stop the managed llama-server subprocess cleanly."""
+        """Stop the managed llama-server subprocess and close its log file cleanly."""
+        self.cancel_generation()
         if self._proc and self._proc.poll() is None:
             self.logger.info("Stopping llama-server process (PID %d)...", self._proc.pid)
             self._proc.terminate()
@@ -124,6 +149,12 @@ class LlamaServerClient:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
         self._proc = None
+        if self._log_fp is not None:
+            try:
+                self._log_fp.close()
+            except Exception:
+                pass
+            self._log_fp = None
 
     def is_healthy(self) -> bool:
         """Check whether llama-server /health returns 200 OK."""
@@ -134,8 +165,14 @@ class LlamaServerClient:
             return False
 
     def cancel_generation(self) -> None:
-        """Signal any active streaming generation to abort immediately (for barge-in)."""
+        """Signal any active streaming generation to abort immediately and close active HTTP socket."""
         self._cancel_event.set()
+        with self._resp_lock:
+            if self._active_resp is not None:
+                try:
+                    self._active_resp.close()
+                except Exception:
+                    pass
 
     def stream_chat_sentences(
         self,
@@ -143,13 +180,15 @@ class LlamaServerClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> Iterator[str]:
-        """Stream LLM tokens and yield complete sentences as soon as punctuation is reached."""
+        """Stream UTF-8 LLM tokens, merge short fragments (like 'Wait... really?'), and yield clean sentences."""
         self._cancel_event.clear()
         url = f"{self.base_url}/v1/chat/completions"
 
         payload: dict[str, Any] = {
             "messages": messages,
-            "temperature": temperature if temperature is not None else float(self.config.get("llm", "temperature", 0.72)),
+            "temperature": (
+                temperature if temperature is not None else float(self.config.get("llm", "temperature", 0.72))
+            ),
             "top_p": float(self.config.get("llm", "top_p", 0.9)),
             "max_tokens": max_tokens if max_tokens is not None else int(self.config.get("llm", "max_tokens", 160)),
             "stream": True,
@@ -158,18 +197,23 @@ class LlamaServerClient:
 
         timeout_s: float = float(self.config.get("llm", "request_timeout_s", 45.0))
         buffer: str = ""
+        pending_fragment: str = ""
 
         try:
             with self._session.post(url, json=payload, stream=True, timeout=timeout_s) as resp:
+                resp.encoding = "utf-8"
+                with self._resp_lock:
+                    self._active_resp = resp
                 resp.raise_for_status()
+
                 for raw_line in resp.iter_lines(decode_unicode=True):
                     if self._cancel_event.is_set():
-                        self.logger.info("LLM streaming cancelled via barge-in.")
+                        self.logger.info("LLM streaming cancelled mid-reply via barge-in.")
                         return
 
                     if not raw_line:
                         continue
-                    line = raw_line.strip()
+                    line = raw_line.strip() if isinstance(raw_line, str) else raw_line.decode("utf-8", errors="replace").strip()
                     if not line.startswith("data:"):
                         continue
                     data_str = line[5:].strip()
@@ -191,20 +235,37 @@ class LlamaServerClient:
                     buffer += token_text
                     parts = SENTENCE_SPLIT_RE.split(buffer)
                     if len(parts) > 1:
-                        for complete_sentence in parts[:-1]:
-                            cleaned = complete_sentence.strip()
-                            if cleaned:
-                                yield cleaned
+                        for candidate in parts[:-1]:
+                            piece = candidate.strip()
+                            if not piece:
+                                continue
+                            combined = f"{pending_fragment} {piece}".strip() if pending_fragment else piece
+                            # Merge short fragments like "Wait..." with the following clause ("really?")
+                            if (
+                                combined.endswith("...")
+                                or len(combined) < MIN_SENTENCE_CHARS
+                                or len(combined.split()) < MIN_SENTENCE_WORDS
+                            ):
+                                pending_fragment = combined
+                            else:
+                                pending_fragment = ""
+                                yield combined
                         buffer = parts[-1]
 
             if not self._cancel_event.is_set():
-                tail = buffer.strip()
+                tail = f"{pending_fragment} {buffer}".strip() if pending_fragment else buffer.strip()
                 if tail:
                     yield tail
 
-        except requests.RequestException as exc:
+        except Exception as exc:
+            if self._cancel_event.is_set():
+                self.logger.info("LLM socket closed during barge-in cancel.")
+                return
             self.logger.error("llama-server streaming error: %s", exc)
             yield "I'm having trouble connecting to my local language server right now."
+        finally:
+            with self._resp_lock:
+                self._active_resp = None
 
     def generate_structured_tool_call(
         self,
@@ -233,6 +294,7 @@ class LlamaServerClient:
         }
         try:
             resp = self._session.post(url, json=payload, timeout=15.0)
+            resp.encoding = "utf-8"
             resp.raise_for_status()
             data = resp.json()
             content = data["choices"][0]["message"]["content"]

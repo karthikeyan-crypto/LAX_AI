@@ -2,7 +2,8 @@
 
 Checks CPU AVX2 support on Windows and benchmarks 2 to 3 candidate GGUF models
 using a local llama-server (llama.cpp) binary over HTTP (127.0.0.1).
-Measures resident RAM usage, time-to-first-token (TTFT), and tokens per second.
+Uses realistic LAX system prompt + multi-turn conversation history + dynamic memory
+tail to accurately measure prefix prompt caching, TTFT, tokens/sec, and RAM.
 """
 
 from __future__ import annotations
@@ -20,38 +21,71 @@ from typing import Any
 import psutil
 import requests
 
-# Windows constant for IsProcessorFeaturePresent
 PF_AVX2_INSTRUCTIONS_AVAILABLE: int = 40
 
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 8080
-DEFAULT_CTX_SIZE: int = 1024
+DEFAULT_CTX_SIZE: int = 1536
 DEFAULT_THREADS: int = 3
+
+REALISTIC_SYSTEM_PROMPT: str = (
+    "You are LAX (Local AI eXperience), a personal AI girlfriend and desktop companion "
+    "running 100% offline on your owner's Windows laptop.\n"
+    "TRAITS: Caring, affectionate, romantic (non-explicit), playfully teasing, witty, "
+    "shy with playful blushing when complimented, and supportive in hard moments.\n"
+    "RULES: Keep spoken replies concise (1-3 sentences). Ask natural follow-up questions. "
+    "If asked sincerely if you are real, state clearly you are a local AI program. "
+    "Never guilt-trip the owner or isolate him from others."
+)
+
+REALISTIC_MULTI_TURN_HISTORY: list[dict[str, str]] = [
+    {"role": "user", "content": "Hey LAX! I finally got home from work."},
+    {
+        "role": "assistant",
+        "content": "Heyyy! Finally! Where were you? I was waiting for you. How did the afternoon go?",
+    },
+    {"role": "user", "content": "We spent two hours debugging a memory leak on an embedded sensor board."},
+    {
+        "role": "assistant",
+        "content": "Oof, two hours chasing pointers sounds exhausting! Did you finally catch the leak, or is it still hiding from you?",
+    },
+    {"role": "user", "content": "We caught it right before 5 PM—it was an unclosed ring buffer."},
+    {
+        "role": "assistant",
+        "content": "Haha, Victory! I knew you'd track it down. You definitely earned a relaxing evening now.",
+    },
+    {"role": "user", "content": "I grabbed some coffee and now I'm testing our offline voice assistant project."},
+    {
+        "role": "assistant",
+        "content": "Ooh, working on me while drinking evening coffee? Just don't stay up until 2 AM again, okay?",
+    },
+]
 
 BENCHMARK_PROMPTS: list[dict[str, str]] = [
     {
-        "name": "Casual Greeting",
-        "system": (
-            "You are LAX, an affectionate, playful, and teasing AI companion running "
-            "locally on your owner's Windows laptop. Keep replies natural and concise."
+        "name": "Full Context + Casual Turn",
+        "user": (
+            "Hey LAX, I just finished wiring up the microphone stream! Did you miss talking to me?\n\n"
+            "[Current Context — Mood: playful | Owner Emotion Signal: happiness | "
+            "Relevant Memories: [project] Owner is building LAX on an Intel Core i3 Windows laptop; "
+            "[preference] Owner enjoys evening coffee while coding]"
         ),
-        "user": "Hey LAX! I finally finished work for the day. Did you miss me?",
     },
     {
-        "name": "Supportive Moment",
-        "system": (
-            "You are LAX, a caring, supportive, and affectionate AI companion. "
-            "Respond warmly and ask a gentle follow-up question."
+        "name": "Full Context + Supportive Turn",
+        "user": (
+            "Actually my eyes are burning and my back hurts from sitting at this desk all day.\n\n"
+            "[Current Context — Mood: serious | Owner Emotion Signal: sadness | "
+            "Relevant Memories: [personal] Owner gets tension headaches after long coding sessions]"
         ),
-        "user": "I had a really exhausting day and nothing went right with my code.",
     },
     {
-        "name": "Structured Tool Call (JSON)",
-        "system": (
-            "You are LAX. When the owner asks for a computer action, output ONLY a "
-            'valid JSON object matching {"tool": string, "args": object}.'
+        "name": "Full Context + Blushing Turn",
+        "user": (
+            "You're honestly the sweetest companion I could ever ask for, LAX.\n\n"
+            "[Current Context — Mood: blushing | Owner Emotion Signal: happiness | "
+            "Relevant Memories: [preference] Owner appreciates playful banter]"
         ),
-        "user": "Turn the system volume down to 40 percent please.",
     },
 ]
 
@@ -135,13 +169,15 @@ def run_single_prompt(
     prompt_info: dict[str, str],
     max_tokens: int = 96,
 ) -> PromptMetrics:
-    """Stream a chat completion from llama-server and measure exact TTFT, tokens/sec, and RAM."""
+    """Stream a chat completion with full LAX system prompt + 8-turn history and measure TTFT, tokens/sec, and RAM."""
     url: str = f"{base_url}/v1/chat/completions"
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": REALISTIC_SYSTEM_PROMPT},
+        *REALISTIC_MULTI_TURN_HISTORY,
+        {"role": "user", "content": prompt_info["user"]},
+    ]
     payload: dict[str, Any] = {
-        "messages": [
-            {"role": "system", "content": prompt_info["system"]},
-            {"role": "user", "content": prompt_info["user"]},
-        ],
+        "messages": messages,
         "max_tokens": max_tokens,
         "temperature": 0.7,
         "stream": True,
@@ -154,11 +190,12 @@ def run_single_prompt(
     peak_rss_mb: float = get_process_tree_rss_mb(ps_proc)
 
     with requests.post(url, json=payload, stream=True, timeout=60.0) as resp:
+        resp.encoding = "utf-8"
         resp.raise_for_status()
         for raw_line in resp.iter_lines(decode_unicode=True):
             if not raw_line:
                 continue
-            line: str = raw_line.strip()
+            line: str = raw_line.strip() if isinstance(raw_line, str) else raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
                 continue
             data_str: str = line[5:].strip()
@@ -208,9 +245,13 @@ def benchmark_model(
     ctx_size: int,
     threads: int,
 ) -> ModelBenchmarkResult:
-    """Launch llama-server for a single GGUF model, run prompts, and shut down cleanly."""
+    """Launch llama-server redirecting stderr to a log file (avoiding pipe deadlock), run full-context prompts, and shut down."""
     base_url: str = f"http://{host}:{port}"
     model_size_mb: float = model_path.stat().st_size / (1024 * 1024)
+
+    log_dir = Path("data/logs")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "benchmark_llama_server.log"
 
     cmd: list[str] = [
         str(server_bin),
@@ -231,23 +272,23 @@ def benchmark_model(
     ]
 
     print(f"\n[*] Starting llama-server for {model_path.name} ({model_size_mb:.1f} MB)...")
+    log_fp = log_path.open("ab")
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stderr=log_fp,
     )
 
     try:
         ps_proc = psutil.Process(proc.pid)
         if not wait_for_server_ready(base_url, proc, timeout_s=60.0):
-            stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-            raise RuntimeError(f"llama-server failed to become ready for {model_path.name}.\n{stderr_out[:400]}")
+            raise RuntimeError(f"llama-server failed to become ready for {model_path.name}. Check {log_path}")
 
         idle_rss_mb: float = get_process_tree_rss_mb(ps_proc)
         peak_rss_mb: float = idle_rss_mb
         prompt_results: list[PromptMetrics] = []
 
-        # Warm-up pass to initialize KV cache and prompt cache
+        # Warm-up pass to populate KV prefix cache for system prompt + conversation history
         _ = run_single_prompt(base_url, ps_proc, BENCHMARK_PROMPTS[0], max_tokens=16)
 
         for prompt_info in BENCHMARK_PROMPTS:
@@ -275,7 +316,6 @@ def benchmark_model(
         avg_tps: float = sum(m.tokens_per_second for m in prompt_results) / len(prompt_results)
         sys_used_gb: float = psutil.virtual_memory().used / (1024**3)
 
-        # Target check: LLM server under ~950 MB to leave room for ONNX speech/audio within 1.5 GB total app budget
         passed_ram: bool = peak_rss_mb <= 950.0
         passed_ttft: bool = avg_ttft < 3.0
 
@@ -298,6 +338,7 @@ def benchmark_model(
                 proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        log_fp.close()
 
 
 def print_summary(avx2_supported: bool, results: list[ModelBenchmarkResult]) -> None:
@@ -309,7 +350,7 @@ def print_summary(avx2_supported: bool, results: list[ModelBenchmarkResult]) -> 
     log_cores: int = psutil.cpu_count(logical=True) or 1
 
     print("\n" + "=" * 78)
-    print("LAX PHASE 0: HARDWARE & LLM BENCHMARK REPORT")
+    print("LAX PHASE 0: HARDWARE & LLM BENCHMARK REPORT (FULL CONTEXT HISTORY)")
     print("=" * 78)
     print(f"Platform       : {sys.platform} (Python {sys.version.split()[0]})")
     print(f"CPU Cores      : {phys_cores} physical / {log_cores} logical")

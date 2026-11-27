@@ -1,8 +1,9 @@
-"""Emotional awareness from speech (MFCC, pitch, energy via numpy/scipy) and text (int8 ONNX + lexicon)."""
+"""Emotional awareness from speech (MFCC, pitch, energy via numpy/scipy, 4-class with neutral) and text (word-boundary regex + int8 ONNX)."""
 
 from __future__ import annotations
 
 import pickle
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,27 @@ try:
 except ImportError:
     ort = None  # type: ignore[assignment]
 
+# Whole-word regexes prevent substring false positives like "download" -> "down" or "mission" -> "miss"
+HAPPY_WORDS_RE = re.compile(
+    r"\b(happy|great|awesome|love|excited|yay|glad|finally|wonderful|fantastic|amazing|cheered)\b",
+    re.I,
+)
+SAD_WORDS_RE = re.compile(
+    r"\b(sad|tired|exhausted|lonely|down|depressed|hurt|crying|miss|drained|heartbroken|gloomy)\b",
+    re.I,
+)
+FRUST_WORDS_RE = re.compile(
+    r"\b(angry|annoyed|frustrated|broken|crashing|ugh|hate|stupid|stuck|furious|irritated|failing)\b",
+    re.I,
+)
+
 
 @dataclass(frozen=True)
 class EmotionSignal:
     """Soft emotional awareness signal combining speech and text cues."""
 
     dominant: str  # "neutral" | "happiness" | "sadness" | "frustration"
+    neutral: float
     happiness: float
     sadness: float
     frustration: float
@@ -35,7 +51,6 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
         return np.zeros(30, dtype=np.float32)
 
     samples = audio.astype(np.float32)
-    # Pre-emphasis
     emphasized = np.append(samples[0], samples[1:] - 0.97 * samples[:-1])
 
     frame_len = int(0.025 * sample_rate)  # 400 samples @ 16kHz
@@ -53,18 +68,15 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
     )
     frames = padded[indices]
 
-    # Frame RMS energy
     frame_rms = np.sqrt(np.mean(frames**2, axis=1) + 1e-10)
     energy_mean = float(np.mean(frame_rms))
     energy_std = float(np.std(frame_rms))
 
-    # Windowing & Power Spectrum
     win = get_window("hamming", frame_len, fftbins=True).astype(np.float32)
     windowed = frames * win
     mag_frames = np.absolute(np.fft.rfft(windowed, n_fft))
     pow_frames = (1.0 / n_fft) * (mag_frames**2)
 
-    # Mel Filterbank (26 filters, 0 to 8000 Hz)
     n_filt = 26
     low_mel = 0.0
     high_mel = 2595.0 * np.log10(1.0 + (sample_rate / 2.0) / 700.0)
@@ -86,14 +98,12 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
     filter_banks = np.where(filter_banks == 0, np.finfo(float).eps, filter_banks)
     log_fbank = np.log(filter_banks)
 
-    # 13 MFCC coefficients via Type-II DCT
     mfcc = dct(log_fbank, type=2, axis=1, norm="ortho")[:, :13]
     mfcc_mean = np.mean(mfcc, axis=0)
     mfcc_std = np.std(mfcc, axis=0)
 
-    # Pitch (F0) estimation via autocorrelation on voiced frames
-    min_lag = int(sample_rate / 400.0)  # 400 Hz max F0
-    max_lag = int(sample_rate / 75.0)   # 75 Hz min F0
+    min_lag = int(sample_rate / 400.0)
+    max_lag = int(sample_rate / 75.0)
     pitches: list[float] = []
     for idx, frame in enumerate(frames):
         if frame_rms[idx] < 0.015:
@@ -119,7 +129,7 @@ def compute_mfcc_pitch_energy_features(audio: np.ndarray, sample_rate: int = 160
 
 
 class EmotionEstimator:
-    """Combines int8 ONNX text sentiment and numpy/scipy speech prosody into a soft emotional signal."""
+    """Combines int8 ONNX text sentiment and 4-class numpy/scipy speech prosody into a soft emotional signal."""
 
     def __init__(self, config: LaxConfig) -> None:
         self.config = config
@@ -162,56 +172,49 @@ class EmotionEstimator:
                 self._text_ort = None
 
     def estimate(self, user_text: str, audio_pcm: np.ndarray | None = None, sample_rate: int = 16000) -> EmotionSignal:
-        """Estimate soft happiness, sadness, and frustration scores without claiming to diagnose."""
-        t_hap, t_sad, t_fru = self._score_text(user_text)
+        """Estimate soft neutral, happiness, sadness, and frustration scores without claiming to diagnose."""
+        t_neu, t_hap, t_sad, t_fru = self._score_text(user_text)
         if audio_pcm is not None and audio_pcm.size >= 1600:
-            s_hap, s_sad, s_fru = self._score_speech(audio_pcm, sample_rate)
+            s_neu, s_hap, s_sad, s_fru = self._score_speech(audio_pcm, sample_rate)
+            neu = self.text_weight * t_neu + self.speech_weight * s_neu
             hap = self.text_weight * t_hap + self.speech_weight * s_hap
             sad = self.text_weight * t_sad + self.speech_weight * s_sad
             fru = self.text_weight * t_fru + self.speech_weight * s_fru
         else:
-            hap, sad, fru = t_hap, t_sad, t_fru
+            neu, hap, sad, fru = t_neu, t_hap, t_sad, t_fru
 
         dominant = "neutral"
-        best_val = max(hap, sad, fru)
-        if best_val >= 0.42:
-            if best_val == hap:
+        best_non_neutral = max(hap, sad, fru)
+        if best_non_neutral >= 0.42 and best_non_neutral > neu:
+            if best_non_neutral == hap:
                 dominant = "happiness"
-            elif best_val == sad:
+            elif best_non_neutral == sad:
                 dominant = "sadness"
             else:
                 dominant = "frustration"
 
         return EmotionSignal(
             dominant=dominant,
+            neutral=round(neu, 3),
             happiness=round(hap, 3),
             sadness=round(sad, 3),
             frustration=round(fru, 3),
         )
 
-    def _score_text(self, text: str) -> tuple[float, float, float]:
-        """Score text emotion using the int8 ONNX model if present, blended with deterministic keyword cues."""
-        lower = text.lower()
-        hap = 0.1
-        sad = 0.1
-        fru = 0.1
+    def _score_text(self, text: str) -> tuple[float, float, float, float]:
+        """Score text emotion using whole-word regex cues and optional int8 ONNX sentiment."""
+        hap_hits = len(HAPPY_WORDS_RE.findall(text))
+        sad_hits = len(SAD_WORDS_RE.findall(text))
+        fru_hits = len(FRUST_WORDS_RE.findall(text))
 
-        happy_words = ("happy", "great", "awesome", "love", "excited", "yay", "glad", "finally", "wonderful")
-        sad_words = ("sad", "tired", "exhausted", "lonely", "down", "depressed", "hurt", "crying", "miss")
-        frust_words = ("angry", "annoyed", "frustrated", "broken", "crashing", "ugh", "hate", "stupid", "stuck")
-
-        for w in happy_words:
-            if w in lower:
-                hap += 0.28
-        for w in sad_words:
-            if w in lower:
-                sad += 0.30
-        for w in frust_words:
-            if w in lower:
-                fru += 0.30
+        hap = min(1.0, 0.10 + 0.30 * hap_hits)
+        sad = min(1.0, 0.10 + 0.32 * sad_hits)
+        fru = min(1.0, 0.10 + 0.32 * fru_hits)
+        neu = 0.65 if (hap_hits + sad_hits + fru_hits) == 0 else 0.20
 
         if self._text_ort is not None and self._vocab:
             try:
+                lower = text.lower()
                 cls_id = self._vocab.get("[CLS]", 101)
                 sep_id = self._vocab.get("[SEP]", 102)
                 unk_id = self._vocab.get("[UNK]", 100)
@@ -223,17 +226,17 @@ class EmotionEstimator:
                 probs = probs / np.sum(probs)
                 if probs.size >= 3:
                     sad = 0.5 * sad + 0.5 * float(probs[0])
+                    neu = 0.5 * neu + 0.5 * float(probs[1])
                     hap = 0.5 * hap + 0.5 * float(probs[-1])
             except Exception:
                 pass
 
-        return (min(1.0, hap), min(1.0, sad), min(1.0, fru))
+        return (neu, hap, sad, fru)
 
-    def _score_speech(self, audio_pcm: np.ndarray, sample_rate: int) -> tuple[float, float, float]:
-        """Score speech emotion from 30-dim numpy/scipy MFCC + pitch + RMS features."""
+    def _score_speech(self, audio_pcm: np.ndarray, sample_rate: int) -> tuple[float, float, float, float]:
+        """Score 4-class speech emotion (0=neutral, 1=happiness, 2=sadness, 3=frustration) from 30-dim features."""
         feats = compute_mfcc_pitch_energy_features(audio_pcm, sample_rate)
 
-        # If trained offline pickle classifier (numpy weights dict or sklearn estimator) is present
         if self._speech_clf is not None:
             try:
                 if isinstance(self._speech_clf, dict) and "weights" in self._speech_clf:
@@ -243,14 +246,17 @@ class EmotionEstimator:
                     logits = np.dot(norm_x, self._speech_clf["weights"]) + self._speech_clf["bias"]
                     probs = np.exp(logits - np.max(logits))
                     probs = probs / np.sum(probs)
-                    return (float(probs[0]), float(probs[1]), float(probs[2]))
+                    if probs.size == 4:
+                        return (float(probs[0]), float(probs[1]), float(probs[2]), float(probs[3]))
+                    if probs.size == 3:
+                        return (0.25, float(probs[0]), float(probs[1]), float(probs[2]))
             except Exception:
                 pass
 
-        # Acoustic prosody fallback when no custom classifier file exists yet
         pitch_mean = float(feats[26])
         energy_mean = float(feats[28])
-        hap = 0.35 if (pitch_mean > 175.0 and energy_mean > 0.04) else 0.15
-        sad = 0.40 if (0.0 < pitch_mean < 130.0 and energy_mean < 0.03) else 0.15
+        hap = 0.40 if (pitch_mean > 175.0 and energy_mean > 0.04) else 0.15
+        sad = 0.42 if (0.0 < pitch_mean < 125.0 and energy_mean < 0.028) else 0.15
         fru = 0.45 if (energy_mean > 0.085) else 0.15
-        return (hap, sad, fru)
+        neu = 0.55 if max(hap, sad, fru) < 0.35 else 0.20
+        return (neu, hap, sad, fru)

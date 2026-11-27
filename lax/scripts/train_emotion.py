@@ -1,8 +1,10 @@
 """Offline Speech Emotion Training Script (scikit-learn + numpy/scipy on RAVDESS, CREMA-D, TESS).
 
 Extracts 30-dimensional MFCC, pitch, and RMS energy features using lax.brain.emotion
-(no librosa, no PyTorch) and trains a compact linear/MLP softmax classifier exported
-as pure numpy weights so scikit-learn is NOT needed at runtime.
+(no librosa, no PyTorch), performs a speaker-independent train/test split using
+GroupShuffleSplit so no actor appears in both train and test sets, and trains a
+4-class softmax classifier (0=neutral, 1=happiness, 2=sadness, 3=frustration)
+exported as pure numpy weights so scikit-learn is NOT needed at runtime.
 """
 
 from __future__ import annotations
@@ -16,13 +18,18 @@ from pathlib import Path
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.preprocessing import StandardScaler
 
 from lax.brain.emotion import compute_mfcc_pitch_energy_features
 
-# Target 3-class mapping: 0 = happiness, 1 = sadness, 2 = frustration
-LABEL_NAMES: dict[int, str] = {0: "happiness", 1: "sadness", 2: "frustration"}
+# Target 4-class mapping: 0 = neutral, 1 = happiness, 2 = sadness, 3 = frustration
+LABEL_NAMES: dict[int, str] = {
+    0: "neutral",
+    1: "happiness",
+    2: "sadness",
+    3: "frustration",
+}
 
 
 def load_wav_mono_16k(wav_path: Path) -> np.ndarray | None:
@@ -39,7 +46,6 @@ def load_wav_mono_16k(wav_path: Path) -> np.ndarray | None:
             pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
             if n_channels > 1:
                 pcm = pcm.reshape(-1, n_channels).mean(axis=1)
-            # Resample coarsely if not 16kHz
             if framerate != 16000 and framerate > 0:
                 duration = pcm.shape[0] / float(framerate)
                 target_len = int(duration * 16000)
@@ -54,36 +60,58 @@ def load_wav_mono_16k(wav_path: Path) -> np.ndarray | None:
         return None
 
 
-def infer_emotion_label_from_filename(wav_path: Path) -> int | None:
-    """Parse standard RAVDESS, CREMA-D, or TESS filename conventions into 0 (happy), 1 (sad), 2 (frustrated/angry)."""
+def parse_emotion_and_speaker(wav_path: Path) -> tuple[int | None, str]:
+    """Parse RAVDESS, CREMA-D, or TESS filename into (4-class label, speaker_id) for speaker-disjoint evaluation."""
     name = wav_path.stem.upper()
 
-    # RAVDESS: 03-01-XX-... where 03=happy, 04=sad, 05=angry
+    # 1. RAVDESS: 03-01-XX-01-01-01-YY.wav where XX is emotion (01=neutral, 02=calm, 03=happy, 04=sad, 05=angry) and YY is actor ID
     parts = name.split("-")
-    if len(parts) >= 3 and parts[0].isdigit() and parts[2].isdigit():
+    if len(parts) == 7 and all(p.isdigit() for p in parts):
         emo_code = parts[2]
+        speaker_id = f"RAVDESS_ACTOR_{parts[6]}"
+        if emo_code in ("01", "02"):
+            return 0, speaker_id
         if emo_code == "03":
-            return 0
+            return 1, speaker_id
         if emo_code == "04":
-            return 1
+            return 2, speaker_id
         if emo_code in ("05", "07"):
-            return 2
+            return 3, speaker_id
+        return None, speaker_id
 
-    # CREMA-D: 1001_DFA_HAP_XX.wav
-    if "_HAP_" in name or "HAPPY" in name:
-        return 0
-    if "_SAD_" in name or "SAD" in name:
-        return 1
-    if "_ANG_" in name or "_DIS_" in name or "ANGRY" in name or "FRUST" in name:
-        return 2
+    # 2. CREMA-D: 1001_DFA_HAP_XX.wav where 1001 is actor ID
+    crema_parts = name.split("_")
+    if len(crema_parts) >= 3 and crema_parts[0].isdigit():
+        speaker_id = f"CREMA_{crema_parts[0]}"
+        emo_tag = crema_parts[2]
+        if emo_tag == "NEU":
+            return 0, speaker_id
+        if emo_tag == "HAP":
+            return 1, speaker_id
+        if emo_tag == "SAD":
+            return 2, speaker_id
+        if emo_tag in ("ANG", "DIS"):
+            return 3, speaker_id
+        return None, speaker_id
 
-    return None
+    # 3. TESS: OAF_back_happy.wav or YAF_back_neutral.wav where OAF / YAF is speaker prefix
+    tess_speaker = f"TESS_{crema_parts[0]}" if crema_parts else f"TESS_{wav_path.parent.name}"
+    if "NEUTRAL" in name or "_NEU_" in name:
+        return 0, tess_speaker
+    if "HAPPY" in name or "_HAP_" in name:
+        return 1, tess_speaker
+    if "SAD" in name or "_SAD_" in name:
+        return 2, tess_speaker
+    if "ANGRY" in name or "DISGUST" in name or "FRUST" in name:
+        return 3, tess_speaker
+
+    return None, "UNKNOWN_SPEAKER"
 
 
 def main() -> int:
-    """Train offline speech emotion classifier and export runtime-free numpy weights."""
+    """Train offline 4-class speech emotion classifier with speaker-disjoint split and export numpy weights."""
     parser = argparse.ArgumentParser(
-        description="Train offline LAX speech emotion classifier on RAVDESS / CREMA-D / TESS WAV datasets."
+        description="Train offline LAX 4-class speech emotion classifier on RAVDESS / CREMA-D / TESS WAV datasets."
     )
     parser.add_argument(
         "--dataset-dirs",
@@ -102,13 +130,14 @@ def main() -> int:
 
     features_list: list[np.ndarray] = []
     labels_list: list[int] = []
+    speakers_list: list[str] = []
 
     for d in args.dataset_dirs:
         if not d.is_dir():
             print(f"[WARNING] Dataset directory not found: {d}", file=sys.stderr)
             continue
         for wav_file in d.rglob("*.wav"):
-            label = infer_emotion_label_from_filename(wav_file)
+            label, speaker_id = parse_emotion_and_speaker(wav_file)
             if label is None:
                 continue
             pcm = load_wav_mono_16k(wav_file)
@@ -117,31 +146,54 @@ def main() -> int:
             feats = compute_mfcc_pitch_energy_features(pcm, sample_rate=16000)
             features_list.append(feats)
             labels_list.append(label)
+            speakers_list.append(speaker_id)
 
-    if len(features_list) < 30:
+    if len(features_list) < 40:
         print("[ERROR] Insufficient labeled WAV files found across provided directories.", file=sys.stderr)
         return 1
 
     X = np.stack(features_list, axis=0)
     y = np.array(labels_list, dtype=np.int64)
+    groups = np.array(speakers_list)
 
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+    unique_speakers = np.unique(groups)
+    if unique_speakers.size >= 2:
+        gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+        train_idx, test_idx = next(gss.split(X, y, groups=groups))
+        X_train, X_test = X[train_idx], X[test_idx]
+        y_train, y_test = y[train_idx], y[test_idx]
+        print(
+            f"[*] Speaker-disjoint split: {len(np.unique(groups[train_idx]))} train speakers, "
+            f"{len(np.unique(groups[test_idx]))} unseen test speakers."
+        )
+    else:
+        split_pt = int(0.8 * len(X))
+        X_train, X_test = X[:split_pt], X[split_pt:]
+        y_train, y_test = y[:split_pt], y[split_pt:]
+
     scaler = StandardScaler()
     X_train_norm = scaler.fit_transform(X_train)
     X_test_norm = scaler.transform(X_test)
 
-    clf = LogisticRegression(max_iter=500, C=1.0)
+    clf = LogisticRegression(max_iter=600, C=1.0, class_weight="balanced")
     clf.fit(X_train_norm, y_train)
 
     preds = clf.predict(X_test_norm)
-    print(classification_report(y_test, preds, target_names=["happiness", "sadness", "frustration"]))
+    print(
+        classification_report(
+            y_test,
+            preds,
+            labels=[0, 1, 2, 3],
+            target_names=["neutral", "happiness", "sadness", "frustration"],
+            zero_division=0,
+        )
+    )
 
-    # Export pure numpy weights so scikit-learn is NOT needed at runtime
     runtime_bundle = {
         "mean": scaler.mean_.astype(np.float32),
         "std": scaler.scale_.astype(np.float32),
-        "weights": clf.coef_.T.astype(np.float32),  # (30, 3)
-        "bias": clf.intercept_.astype(np.float32),  # (3,)
+        "weights": clf.coef_.T.astype(np.float32),  # (30, 4)
+        "bias": clf.intercept_.astype(np.float32),  # (4,)
         "labels": LABEL_NAMES,
     }
 
@@ -150,7 +202,7 @@ def main() -> int:
     with out_path.open("wb") as fp:
         pickle.dump(runtime_bundle, fp)
 
-    print(f"[SUCCESS] Exported runtime numpy emotion weights to {out_path}")
+    print(f"[SUCCESS] Exported 4-class speaker-disjoint numpy emotion weights to {out_path}")
     return 0
 
 

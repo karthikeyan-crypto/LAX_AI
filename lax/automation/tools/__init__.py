@@ -11,16 +11,25 @@ from pathlib import Path
 from typing import Any
 
 
+def _get_pycaw_volume_interface() -> Any:
+    """Acquire pycaw IAudioEndpointVolume using EndpointVolume property first, falling back to Activate()."""
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore[import-not-found]
+
+    devices = AudioUtilities.GetSpeakers()
+    if hasattr(devices, "EndpointVolume") and devices.EndpointVolume is not None:
+        return devices.EndpointVolume
+
+    from comtypes import CLSCTX_ALL  # type: ignore[import-not-found]
+
+    interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    return interface.QueryInterface(IAudioEndpointVolume)
+
+
 def set_windows_volume(level_percent: int) -> tuple[bool, str]:
     """Set master speaker volume on Windows (0 to 100%) using pycaw."""
     clamped = max(0, min(100, int(level_percent)))
     try:
-        from comtypes import CLSCTX_ALL  # type: ignore[import-not-found]
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore[import-not-found]
-
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = interface.QueryInterface(IAudioEndpointVolume)
+        volume = _get_pycaw_volume_interface()
         scalar = clamped / 100.0
         volume.SetMasterVolumeLevelScalar(scalar, None)
         return True, f"I set your Windows volume to {clamped} percent."
@@ -31,12 +40,7 @@ def set_windows_volume(level_percent: int) -> tuple[bool, str]:
 def mute_windows_volume(mute: bool = True) -> tuple[bool, str]:
     """Mute or unmute Windows master audio using pycaw."""
     try:
-        from comtypes import CLSCTX_ALL  # type: ignore[import-not-found]
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore[import-not-found]
-
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = interface.QueryInterface(IAudioEndpointVolume)
+        volume = _get_pycaw_volume_interface()
         volume.SetMute(1 if mute else 0, None)
         state_word = "muted" if mute else "unmuted"
         return True, f"Okay, I {state_word} your system audio."

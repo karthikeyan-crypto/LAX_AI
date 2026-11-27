@@ -1,4 +1,4 @@
-"""Wake word detector ('Hey LAX') using sherpa-onnx KeywordSpotter."""
+"""Wake word detector ('Hey LAX') using sherpa-onnx KeywordSpotter plus pure-Python transcript fallback."""
 
 from __future__ import annotations
 
@@ -14,6 +14,18 @@ try:
     import sherpa_onnx
 except ImportError:
     sherpa_onnx = None  # type: ignore[assignment]
+
+WAKE_PREFIXES: tuple[str, ...] = ("hey lax", "hi lax", "okay lax", "lax")
+
+
+def match_wake_transcript_prefix(transcript: str) -> tuple[bool, str]:
+    """Pure-string wake prefix matcher so the Speech Process never needs to instantiate a second ONNX KeywordSpotter."""
+    lower = transcript.lower().strip()
+    for p in WAKE_PREFIXES:
+        if lower.startswith(p):
+            remainder = transcript[len(p) :].lstrip(" ,.!?")
+            return True, remainder
+    return False, transcript
 
 
 class WakeWordSpotter:
@@ -87,12 +99,7 @@ class WakeWordSpotter:
             return True
         return False
 
-    def match_transcript_fallback(self, transcript: str) -> tuple[bool, str]:
-        """Fallback wake check on ASR transcript if dedicated KWS model is not installed."""
-        lower = transcript.lower().strip()
-        prefixes = ("hey lax", "hi lax", "okay lax", "lax")
-        for p in prefixes:
-            if lower.startswith(p):
-                remainder = transcript[len(p) :].lstrip(" ,.!?")
-                return True, remainder
-        return False, transcript
+    @staticmethod
+    def match_transcript_fallback(transcript: str) -> tuple[bool, str]:
+        """Static wrapper around match_wake_transcript_prefix."""
+        return match_wake_transcript_prefix(transcript)
