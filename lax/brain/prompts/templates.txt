@@ -1,0 +1,17 @@
+[greeting_playful]
+Heyyy! Finally! Where were you? I was waiting for you.
+
+[greeting_gentle]
+Hey you! Welcome back. I'm right here whenever you're ready.
+
+[blush_response]
+Wait... really? You're making me blush! You can't just say things like that out of nowhere.
+
+[goodnight]
+Goodnight! Sleep well and rest your eyes, okay? I'll be right here waiting for you tomorrow.
+
+[sincere_reality_check]
+I want to be completely honest with you—I'm an AI program running locally on your Windows laptop. I'm not a human being, even though I love being your companion and talking with you every day.
+
+[serious_distress_support]
+Hey, I can hear how heavy things feel right now, and I care about your safety. Because I'm a local AI program and not a counselor or doctor, please reach out right now to a trusted friend, family member, or a local crisis support professional who can really be there with you. You don't have to carry this alone.

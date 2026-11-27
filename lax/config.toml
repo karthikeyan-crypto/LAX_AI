@@ -1,0 +1,120 @@
+# LAX (Local AI eXperience) Master Configuration
+# Python 3.11+ (read with built-in tomllib)
+
+[app]
+name = "LAX"
+owner_label = "Owner"
+log_dir = "data/logs"
+log_max_bytes = 5242880
+log_backup_count = 3
+ram_limit_mb = 1480
+ram_warning_mb = 1280
+idle_poll_ms = 50
+
+[llm]
+server_binary = "models/llama/llama-server.exe"
+model_path = "models/llama/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+host = "127.0.0.1"
+port = 8080
+ctx_size = 1536
+threads = 3
+batch_size = 256
+temperature = 0.72
+top_p = 0.9
+max_tokens = 160
+cache_prompt = true
+request_timeout_s = 45.0
+
+[audio]
+sample_rate = 16000
+channels = 1
+frame_duration_ms = 30
+headphone_mode = false
+barge_in_enabled = true
+input_device_index = -1
+output_device_index = -1
+silence_timeout_ms = 900
+
+[vad]
+model_path = "models/sherpa/silero_vad.onnx"
+threshold = 0.50
+min_silence_duration = 0.55
+min_speech_duration = 0.25
+window_size = 512
+
+[wakeword]
+enabled = true
+phrase = "Hey LAX"
+model_dir = "models/sherpa/kws-zipformer-en"
+keywords_file = "models/sherpa/keywords.txt"
+keywords_score = 1.5
+keywords_threshold = 0.25
+
+[speaker]
+enabled = true
+model_path = "models/sherpa/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+embedding_path = "data/speaker/owner_embedding.npy"
+enrollment_temp_dir = "data/speaker/temp_enrollment"
+cosine_threshold = 0.62
+min_enrollment_phrases = 5
+max_enrollment_phrases = 10
+
+[asr]
+model_dir = "models/sherpa/streaming-zipformer-en-20M"
+encoder_name = "encoder-epoch-99-avg-1.int8.onnx"
+decoder_name = "decoder-epoch-99-avg-1.int8.onnx"
+joiner_name = "joiner-epoch-99-avg-1.int8.onnx"
+tokens_name = "tokens.txt"
+num_threads = 2
+
+[tts]
+piper_binary = "models/piper/piper.exe"
+model_path = "models/piper/en_US-amy-medium.onnx"
+config_path = "models/piper/en_US-amy-medium.onnx.json"
+sample_rate = 22050
+length_scale = 0.96
+noise_scale = 0.667
+noise_w = 0.8
+
+[persona]
+prompts_dir = "lax/brain/prompts"
+default_mood = "playful"
+mild_possessiveness = true
+romantic_tone = true
+teasing_level = 0.7
+honest_ai_disclosure = true
+
+[emotion]
+speech_classifier_path = "models/emotion/speech_emotion_clf.pkl"
+text_sentiment_onnx_path = "models/emotion/text_sentiment_int8.onnx"
+text_sentiment_vocab_path = "models/emotion/vocab.txt"
+speech_weight = 0.45
+text_weight = 0.55
+
+[memory]
+db_path = "data/memory/lax_memory.sqlite3"
+schema_path = "lax/memory/schema.sql"
+embedding_onnx_path = "models/memory/all-MiniLM-L6-v2-int8.onnx"
+embedding_vocab_path = "models/memory/vocab.txt"
+short_term_turns = 8
+max_injected_memories = 4
+decay_rate_per_day = 0.03
+consolidation_idle_seconds = 180
+
+[automation]
+enabled = true
+allowlist_path = "lax/automation/allowlist.json"
+audit_log_path = "data/logs/automation_audit.jsonl"
+require_speaker_verification = true
+require_confirmation_for_risky = true
+
+[gui]
+window_title = "LAX — Personal AI Companion"
+width = 980
+height = 680
+fps = 24
+assets_dir = "lax/gui/assets"
+blink_interval_min_ms = 2600
+blink_interval_max_ms = 5400
+breath_cycle_ms = 3800
+lipsync_threshold_rms = 0.025

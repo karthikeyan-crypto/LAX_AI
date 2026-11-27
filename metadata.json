@@ -1,0 +1,6 @@
+{
+  "name": "LAX — Local AI eXperience",
+  "description": "Offline Windows voice-controlled personal AI companion built with Python 3.11, llama.cpp, sherpa-onnx, Piper TTS, and Tkinter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

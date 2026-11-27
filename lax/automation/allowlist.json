@@ -1,0 +1,58 @@
+{
+  "applications": {
+    "notepad": {
+      "target": "notepad.exe",
+      "risky": false,
+      "description": "Windows Notepad text editor"
+    },
+    "calculator": {
+      "target": "calc.exe",
+      "risky": false,
+      "description": "Windows Calculator"
+    },
+    "explorer": {
+      "target": "explorer.exe",
+      "risky": false,
+      "description": "Windows File Explorer"
+    },
+    "task_manager": {
+      "target": "taskmgr.exe",
+      "risky": true,
+      "description": "Windows Task Manager"
+    }
+  },
+  "websites": {
+    "github": {
+      "url": "https://github.com",
+      "risky": false,
+      "description": "GitHub code hosting"
+    },
+    "python_docs": {
+      "url": "https://docs.python.org/3/",
+      "risky": false,
+      "description": "Official Python 3 documentation"
+    },
+    "local_docs": {
+      "url": "http://127.0.0.1:8080",
+      "risky": false,
+      "description": "Local llama-server status page"
+    }
+  },
+  "search_roots": [
+    "Documents",
+    "Desktop",
+    "Downloads"
+  ],
+  "scripts": {
+    "check_hardware": {
+      "path": "lax/scripts/benchmark.py",
+      "args": ["--check-only"],
+      "risky": true,
+      "description": "Run LAX Phase 0 CPU AVX2 and RAM check"
+    }
+  },
+  "desktop_actions": [
+    "minimize_all_windows",
+    "take_screenshot"
+  ]
+}
