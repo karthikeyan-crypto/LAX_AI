@@ -82,7 +82,7 @@ def open_allowlisted_website(site_key: str, allowlist: dict[str, Any]) -> tuple[
 
 
 def search_local_files(query: str, allowlist: dict[str, Any], max_results: int = 5) -> tuple[bool, str]:
-    """Search local files inside allowlisted user folders (Documents, Desktop, Downloads) using pathlib."""
+    """Search local files inside allowlisted user folders (Documents, Desktop, Downloads) with a strict 2.0s deadline."""
     cleaned_q = query.strip().lower()
     if not cleaned_q:
         return False, "Tell me the name of the file you want me to search for."
@@ -90,20 +90,33 @@ def search_local_files(query: str, allowlist: dict[str, Any], max_results: int =
     roots: list[str] = allowlist.get("search_roots", ["Documents", "Desktop", "Downloads"])
     home = Path.home()
     matches: list[Path] = []
+    deadline: float = time.monotonic() + 2.0
+    visited_files: int = 0
+    max_visited_files: int = 2500
+    skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "AppData"}
 
     for folder_name in roots:
         root_dir = (home / folder_name).resolve()
         if not root_dir.is_dir():
             continue
         try:
-            for item in root_dir.rglob("*"):
-                if cleaned_q in item.name.lower():
-                    matches.append(item)
-                    if len(matches) >= max_results:
+            for dirpath, dirnames, filenames in os.walk(root_dir):
+                dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+                if time.monotonic() >= deadline or visited_files >= max_visited_files:
+                    break
+                for fname in filenames:
+                    visited_files += 1
+                    if cleaned_q in fname.lower():
+                        matches.append(Path(dirpath) / fname)
+                        if len(matches) >= max_results:
+                            break
+                    if visited_files >= max_visited_files or time.monotonic() >= deadline:
                         break
+                if len(matches) >= max_results or time.monotonic() >= deadline or visited_files >= max_visited_files:
+                    break
         except PermissionError:
             continue
-        if len(matches) >= max_results:
+        if len(matches) >= max_results or time.monotonic() >= deadline or visited_files >= max_visited_files:
             break
 
     if not matches:

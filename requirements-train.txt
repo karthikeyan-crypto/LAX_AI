@@ -1,0 +1,4 @@
+# LAX (Local AI eXperience) — Offline Training Dependencies
+# Used only by offline training scripts (lax/scripts/train_emotion.py and lax/scripts/persona_finetune.py)
+-r requirements.txt
+scikit-learn>=1.5.0

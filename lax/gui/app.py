@@ -78,7 +78,34 @@ class LaxDesktopApp:
             fg="#cbd5e1",
             font=("Segoe UI", 9),
         )
-        self.emotion_label.pack(fill=tk.X, pady=(0, 8))
+        self.emotion_label.pack(fill=tk.X, pady=(0, 6))
+
+        # Enrollment Status Notice (Fail-Closed Visibility)
+        emb_path = self.config.resolve_path(
+            self.config.get("speaker", "embedding_path", "data/speaker/owner_embedding.npy")
+        )
+        spk_model = self.config.resolve_path(
+            self.config.get("speaker", "model_path", "models/sherpa/wespeaker_en_voxceleb_cam++.onnx")
+        )
+        spk_enabled = bool(self.config.get("speaker", "enabled", True))
+        if spk_enabled and (not emb_path.is_file() or not spk_model.is_file()):
+            init_spk_msg = "Voice not enrolled (Run: python -m lax.scripts.enroll_speaker)"
+            init_spk_fg = "#fbbf24"
+        else:
+            init_spk_msg = "Owner Voiceprint: Enrolled & Active"
+            init_spk_fg = "#34d399"
+
+        self.speaker_status_var = tk.StringVar(value=init_spk_msg)
+        self.speaker_status_label = tk.Label(
+            left_frame,
+            textvariable=self.speaker_status_var,
+            bg="#0f172a",
+            fg=init_spk_fg,
+            font=("Segoe UI", 8, "bold"),
+            wraplength=310,
+            pady=4,
+        )
+        self.speaker_status_label.pack(fill=tk.X, pady=(0, 8))
 
         # Microphone & Settings Toggles
         ctrl_frame = tk.LabelFrame(
@@ -348,6 +375,10 @@ class LaxDesktopApp:
             if msg.event == EventType.STATE_CHANGE:
                 st = msg.payload.get("state", "IDLE")
                 self.state_text_var.set(f"STATE: {st}")
+            elif msg.event == EventType.SPEAKER_REJECTED:
+                reason = str(msg.payload.get("reason", "Voice not enrolled or below cosine threshold"))
+                self.speaker_status_var.set(f"Voice Rejected: {reason}")
+                self.speaker_status_label.configure(fg="#f87171")
             elif msg.event == EventType.ASR_FINAL_TEXT:
                 self._append_chat("You (Voice)", str(msg.payload.get("text", "")), "owner")
             elif msg.event == EventType.LLM_SENTENCE_READY:

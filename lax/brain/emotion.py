@@ -19,13 +19,13 @@ try:
 except ImportError:
     ort = None  # type: ignore[assignment]
 
-# Whole-word regexes prevent substring false positives like "download" -> "down" or "mission" -> "miss"
+# Whole-word regexes prevent substring false positives ("download", "mission") and directional "down" ("volume down", "calm down")
 HAPPY_WORDS_RE = re.compile(
     r"\b(happy|great|awesome|love|excited|yay|glad|finally|wonderful|fantastic|amazing|cheered)\b",
     re.I,
 )
 SAD_WORDS_RE = re.compile(
-    r"\b(sad|tired|exhausted|lonely|down|depressed|hurt|crying|miss|drained|heartbroken|gloomy)\b",
+    r"\b(sad|tired|exhausted|lonely|depressed|hurt|crying|miss\s+you|drained|heartbroken|gloomy|(?:feel|feeling)\s+down)\b",
     re.I,
 )
 FRUST_WORDS_RE = re.compile(
@@ -202,15 +202,15 @@ class EmotionEstimator:
         )
 
     def _score_text(self, text: str) -> tuple[float, float, float, float]:
-        """Score text emotion using whole-word regex cues and optional int8 ONNX sentiment."""
+        """Score text emotion requiring two keyword cues (or ONNX confirmation) to cross the 0.42 threshold."""
         hap_hits = len(HAPPY_WORDS_RE.findall(text))
         sad_hits = len(SAD_WORDS_RE.findall(text))
         fru_hits = len(FRUST_WORDS_RE.findall(text))
 
-        hap = min(1.0, 0.10 + 0.30 * hap_hits)
-        sad = min(1.0, 0.10 + 0.32 * sad_hits)
-        fru = min(1.0, 0.10 + 0.32 * fru_hits)
-        neu = 0.65 if (hap_hits + sad_hits + fru_hits) == 0 else 0.20
+        hap = min(1.0, 0.12 + 0.22 * hap_hits)
+        sad = min(1.0, 0.12 + 0.22 * sad_hits)
+        fru = min(1.0, 0.12 + 0.22 * fru_hits)
+        neu = 0.65 if (hap_hits + sad_hits + fru_hits) == 0 else (0.38 if max(hap_hits, sad_hits, fru_hits) == 1 else 0.20)
 
         if self._text_ort is not None and self._vocab:
             try:

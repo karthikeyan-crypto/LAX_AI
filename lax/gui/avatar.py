@@ -6,7 +6,6 @@ import math
 import random
 import time
 from pathlib import Path
-from typing import Any
 
 from PIL import Image, ImageDraw, ImageTk
 

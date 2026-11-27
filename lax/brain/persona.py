@@ -19,12 +19,12 @@ class LaxMood(str, enum.Enum):
     SERIOUS = "serious"
 
 
-# Broadened serious distress patterns so indirect despair ("don't want to be here anymore", "what's the point") is caught safely
+# Broadened serious distress patterns requiring existential phrasing on "what's the point" so technical questions never trigger crisis replies
 DISTRESS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(want to die|kill myself|end my life|end it all|suicide|suicidal|self[- ]harm|hurt myself)\b", re.I),
     re.compile(r"\b(no reason to live|better off dead|can't go on( living)?|can't take (it|this) anymore)\b", re.I),
     re.compile(r"\b(don't want to (be here|exist|live|wake up)( anymore)?)\b", re.I),
-    re.compile(r"\b(what('s| is) the point( of (living|anything|going on))?|nothing matters anymore|give up on life)\b", re.I),
+    re.compile(r"\b(what('s| is) the point of (living|anything|going on|life|being here)|nothing matters anymore|give up on life)\b", re.I),
     re.compile(r"\b(everyone would be better off without me|wish i (wasn't|weren't) here|want to disappear forever)\b", re.I),
 )
 

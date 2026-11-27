@@ -110,6 +110,8 @@ class LlamaServerClient:
             str(port),
             "--ctx-size",
             str(ctx_size),
+            "--parallel",
+            "1",
             "--threads",
             str(threads),
             "--batch-size",

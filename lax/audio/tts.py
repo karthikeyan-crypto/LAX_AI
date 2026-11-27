@@ -3,19 +3,36 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from lax.brain.llm_client import sanitize_for_tts
 from lax.core.config import LaxConfig
 
 try:
     import sherpa_onnx
 except ImportError:
     sherpa_onnx = None  # type: ignore[assignment]
+
+# Self-contained emoji stripping regex so lax/audio/tts.py never imports from lax/brain/
+EMOJI_STRIP_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def sanitize_for_tts(text: str) -> str:
+    """Strip emojis and normalize whitespace before passing a sentence to Piper TTS."""
+    no_emoji = EMOJI_STRIP_RE.sub("", text)
+    return re.sub(r"\s+", " ", no_emoji).strip()
 
 
 class PiperTtsEngine:
@@ -48,17 +65,18 @@ class PiperTtsEngine:
         self._init_in_process_sherpa_tts()
 
     def _init_in_process_sherpa_tts(self) -> None:
-        """Keep the Piper VITS ONNX model warm in RAM inside the Speech Process via sherpa_onnx.OfflineTts."""
+        """Keep the sherpa-onnx Piper VITS package (model.onnx + tokens.txt + espeak-ng-data) warm in RAM."""
         if sherpa_onnx is None or not self.model_path.is_file():
             return
 
         tokens_file = self.tokens_path if self.tokens_path.is_file() else (self.model_path.parent / "tokens.txt")
         data_dir = self.espeak_data_dir if self.espeak_data_dir.is_dir() else (self.model_path.parent / "espeak-ng-data")
 
-        if not tokens_file.is_file():
-            self.logger.info(
-                "sherpa-onnx TTS tokens.txt not found at %s; will use piper.exe binary if available.",
+        if not tokens_file.is_file() or not data_dir.is_dir():
+            self.logger.warning(
+                "sherpa-onnx Piper package incomplete (need %s and %s); falling back to piper.exe if present.",
                 tokens_file,
+                data_dir,
             )
             return
 
@@ -67,7 +85,7 @@ class PiperTtsEngine:
                 model=str(self.model_path),
                 lexicon="",
                 tokens=str(tokens_file),
-                data_dir=str(data_dir) if data_dir.is_dir() else "",
+                data_dir=str(data_dir),
                 noise_scale=self.noise_scale,
                 noise_scale_w=self.noise_w,
                 length_scale=self.length_scale,
@@ -104,17 +122,16 @@ class PiperTtsEngine:
         if not cleaned or not self.is_available:
             return np.zeros(0, dtype=np.float32)
 
-        # 1. Primary path: In-process sherpa-onnx VITS Piper (zero subprocess startup cost)
+        # 1. Primary path: In-process sherpa-onnx VITS Piper (length_scale is already configured in OfflineTtsVitsModelConfig, so speed=1.0)
         if self._sherpa_tts is not None:
             try:
-                speed = 1.0 / max(0.5, self.length_scale)
-                audio = self._sherpa_tts.generate(cleaned, sid=0, speed=speed)
+                audio = self._sherpa_tts.generate(cleaned, sid=0, speed=1.0)
                 if audio and len(audio.samples) > 0:
                     return np.array(audio.samples, dtype=np.float32)
             except Exception as exc:
                 self.logger.error("In-process sherpa-onnx TTS error: %s", exc)
 
-        # 2. Fallback path: piper.exe subprocess if tokens.txt/espeak-ng-data wasn't bundled
+        # 2. Fallback path: piper.exe subprocess if tokens.txt/espeak-ng-data wasn't installed
         if not (self.piper_bin.is_file() and self.model_path.is_file()):
             return np.zeros(0, dtype=np.float32)
 

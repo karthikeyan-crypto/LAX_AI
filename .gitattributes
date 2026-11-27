@@ -1,0 +1,9 @@
+# GitHub Linguist overrides so the repository is indexed as 100% Python
+index.html linguist-vendored
+package.json linguist-vendored
+bun.lock linguist-vendored
+tsconfig.json linguist-vendored
+vite.config.ts linguist-vendored
+server.ts linguist-vendored
+metadata.json linguist-vendored
+src/** linguist-vendored

@@ -1,4 +1,4 @@
-# LAX (Local AI eXperience) — Approved Runtime & Training Dependencies (Python 3.11, 64-bit, Windows 10/11)
+# LAX (Local AI eXperience) — Approved Runtime Dependencies (Python 3.11, 64-bit, Windows 10/11)
 # Built-in Python 3.11 standard library modules used: tomllib, sqlite3, tkinter, multiprocessing, ctypes, pathlib, logging
 
 # Core HTTP & System Monitoring
@@ -19,6 +19,3 @@ Pillow>=10.4.0
 pycaw>=20240210
 comtypes>=1.4.0
 PyAutoGUI>=0.9.54
-
-# Offline Speech Emotion Classifier Training Only (not imported at runtime)
-scikit-learn>=1.5.0

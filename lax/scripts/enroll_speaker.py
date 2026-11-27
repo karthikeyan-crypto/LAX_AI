@@ -132,6 +132,30 @@ def main() -> int:
         if norm > 1e-8:
             avg_emb /= norm
 
+        # Compute pairwise cosine similarities across the user's own enrollment phrases
+        pairwise_scores: list[float] = []
+        centroid_scores: list[float] = []
+        for i in range(len(embeddings)):
+            centroid_scores.append(float(np.dot(embeddings[i], avg_emb)))
+            for j in range(i + 1, len(embeddings)):
+                pairwise_scores.append(float(np.dot(embeddings[i], embeddings[j])))
+
+        min_pair = min(pairwise_scores) if pairwise_scores else 1.0
+        mean_pair = (sum(pairwise_scores) / len(pairwise_scores)) if pairwise_scores else 1.0
+        max_pair = max(pairwise_scores) if pairwise_scores else 1.0
+        min_centroid = min(centroid_scores) if centroid_scores else 1.0
+        recommended_thresh = round(max(0.45, min_centroid - 0.12), 2)
+
+        print("\n" + "-" * 72)
+        print("SELF-SIMILARITY DIAGNOSTICS (WeSpeaker English VoxCeleb CAM++)")
+        print(f"Pairwise Cosine Similarity : min={min_pair:.3f} | mean={mean_pair:.3f} | max={max_pair:.3f}")
+        print(f"Similarity to Voiceprint   : min={min_centroid:.3f} | mean={sum(centroid_scores)/len(centroid_scores):.3f}")
+        print(
+            f"Recommended config.toml    : cosine_threshold = {recommended_thresh:.2f} "
+            f"(currently {verifier.threshold:.2f})"
+        )
+        print("-" * 72)
+
         np.save(str(out_path), avg_emb)
         print(f"\n[SUCCESS] Saved averaged owner voice embedding to: {out_path}")
         return 0

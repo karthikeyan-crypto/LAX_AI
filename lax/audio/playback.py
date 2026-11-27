@@ -1,4 +1,4 @@
-"""Sentence-by-sentence audio playback with RMS loudness reporting for avatar lip-sync and instant barge-in stop."""
+"""Sentence-by-sentence audio playback with per-sentence completion callback, RMS loudness reporting, and instant barge-in stop."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ except ImportError:
 
 
 class AudioPlayback:
-    """Plays synthesized PCM audio chunks while computing real-time RMS loudness for avatar lip-sync."""
+    """Plays synthesized PCM audio chunks while computing real-time RMS loudness and reporting each completed sentence."""
 
     def __init__(
         self,
@@ -27,6 +27,7 @@ class AudioPlayback:
         logger: logging.Logger,
         on_loudness: Callable[[float], None] | None = None,
         on_state_change: Callable[[bool], None] | None = None,
+        on_sentence_done: Callable[[], None] | None = None,
     ) -> None:
         self.config = config
         self.logger = logger
@@ -34,6 +35,7 @@ class AudioPlayback:
         self.device_index: int = int(self.config.get("audio", "output_device_index", -1))
         self._on_loudness = on_loudness
         self._on_state_change = on_state_change
+        self._on_sentence_done = on_sentence_done
 
         self._chunk_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=64)
         self._stop_flag = threading.Event()
@@ -50,6 +52,8 @@ class AudioPlayback:
     def enqueue_pcm(self, pcm_float32: np.ndarray) -> None:
         """Add a synthesized sentence PCM array to the playback queue."""
         if pcm_float32.size == 0:
+            if self._on_sentence_done:
+                self._on_sentence_done()
             return
         self._stop_flag.clear()
         try:
@@ -118,9 +122,12 @@ class AudioPlayback:
                 except Exception as exc:
                     self.logger.error("Playback output error: %s", exc)
             else:
-                # Headless simulation timing when sounddevice is unavailable
                 duration = pcm.shape[0] / float(self.sample_rate)
                 time.sleep(min(2.0, duration))
 
             if self._on_loudness:
                 self._on_loudness(0.0)
+
+            # Report sentence completion so Brain matches emitted sentences vs played sentences
+            if not self._stop_flag.is_set() and self._on_sentence_done:
+                self._on_sentence_done()

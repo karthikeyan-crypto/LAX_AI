@@ -6,8 +6,10 @@ import { createServer as createViteServer } from 'vite';
 const LAX_FILES = [
   'README.md',
   'requirements.txt',
+  'requirements-train.txt',
   'LICENSE',
   '.gitignore',
+  '.gitattributes',
   'lax/__init__.py',
   'lax/main.py',
   'lax/config.toml',

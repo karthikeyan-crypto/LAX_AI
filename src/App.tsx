@@ -15,8 +15,8 @@ interface PhaseGroup {
 const PHASE_GROUPS: PhaseGroup[] = [
   {
     phase: 'Repository Root',
-    title: 'README, Requirements, License & Git Ignore',
-    files: ['README.md', 'requirements.txt', 'LICENSE', '.gitignore', 'lax/__init__.py'],
+    title: 'README, Runtime/Train Requirements, License & Git Config',
+    files: ['README.md', 'requirements.txt', 'requirements-train.txt', 'LICENSE', '.gitignore', '.gitattributes', 'lax/__init__.py'],
   },
   {
     phase: 'Phase 0',
@@ -145,10 +145,10 @@ const OFFICIAL_MODEL_DOWNLOADS = [
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_cam++.onnx',
   },
   {
-    component: 'Piper Voice Model (en_US-amy-medium ONNX + sherpa-onnx VITS)',
-    targetPath: 'models/piper/en_US-amy-medium.onnx',
-    size: '63.2 MB',
-    url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx',
+    component: 'sherpa-onnx Piper VITS Package (en_US-amy-medium.onnx + tokens.txt + espeak-ng-data)',
+    targetPath: 'models/piper/ (en_US-amy-medium.onnx, tokens.txt, espeak-ng-data/)',
+    size: '64.5 MB',
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-medium.tar.bz2',
   },
   {
     component: 'Piper TTS Windows x64 Binary (Optional Fallback)',
