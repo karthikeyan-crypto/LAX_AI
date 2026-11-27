@@ -85,11 +85,15 @@ class AudioPlayback:
             except queue.Full:
                 self.logger.warning("Playback queue full; waiting for audio buffer space rather than dropping sentence.")
 
-    def stop_and_clear(self) -> None:
-        """Immediately halt active playback, increment active_turn_id to reject in-flight chunks, and clear queue."""
+    def stop_and_clear(self, new_turn_id: int | None = None) -> None:
+        """Immediately halt active playback, update or increment active_turn_id, and drain the audio chunk queue."""
         with self._turn_lock:
-            self._active_turn_id += 1
-            self._stop_flag.set()
+            if new_turn_id is None:  # local barge-in: reject everything in flight
+                self._active_turn_id += 1
+                self._stop_flag.set()
+            else:  # new turn from the brain: accept its chunks
+                self._active_turn_id = new_turn_id
+                self._stop_flag.clear()
         while True:
             try:
                 _ = self._chunk_queue.get_nowait()

@@ -24,7 +24,7 @@ HAPPY_WORDS_RE = re.compile(
     re.I,
 )
 SAD_WORDS_RE = re.compile(
-    r"\b(sad|tired|exhausted|lonely|depressed|hurt|crying|miss\s+you|drained|heartbroken|gloomy|(?:feel|feeling)\s+down)\b",
+    r"\b(sad|tired|exhausted|lonely|depressed|hurt|crying|miss\s+you|drained|heartbroken|gloomy|(?:feel|feeling|felt)(?:\s+(?:so|really|very|pretty|quite|a\s+bit|kind\s+of|super))?\s+down)\b",
     re.I,
 )
 FRUST_WORDS_RE = re.compile(

@@ -1,4 +1,4 @@
-"""LAX Personality Engine: adaptive moods, distress guardrails (regex + semantic ONNX), blush template, and config-driven prompt assembly."""
+"""LAX Personality Engine: adaptive moods, distress guardrails (regex + semantic ONNX + configurable helpline), 4-variant blush rotation, and config-driven prompt assembly."""
 
 from __future__ import annotations
 
@@ -106,6 +106,7 @@ class PersonaEngine:
         self._examples: str = self._read_file("few_shot_examples.txt")
         self._templates: dict[str, str] = self._parse_templates(self._read_file("templates.txt"))
         self._serious_turns_remaining: int = 0
+        self._blush_variant_idx: int = 0
 
     def _read_file(self, filename: str) -> str:
         path = self.prompts_dir / filename
@@ -151,10 +152,22 @@ class PersonaEngine:
             "I can't answer right now because my local language server isn't responding. Please check that llama-server is running.",
         )
 
+    def _next_blush_template(self) -> str:
+        """Rotate across the 4 blush response variants in templates.txt so compliments never repeat the same canned line."""
+        variants = [
+            self._templates[k]
+            for k in ("blush_response_1", "blush_response_2", "blush_response_3", "blush_response_4", "blush_response")
+            if k in self._templates and self._templates[k]
+        ]
+        if not variants:
+            return "Wait... really? You're making me blush! You can't just say things like that out of nowhere."
+        chosen = variants[self._blush_variant_idx % len(variants)]
+        self._blush_variant_idx += 1
+        return chosen
+
     def is_distress_message(self, cleaned_text: str) -> bool:
         """Check regex distress patterns first, plus optional MiniLM ONNX semantic similarity to distress anchors."""
         return is_distress_message(cleaned_text, self._semantic_similarity_fn)
-
 
     def evaluate_turn(
         self,
@@ -169,15 +182,26 @@ class PersonaEngine:
         # 1. Serious distress safety check (runs BEFORE memory extraction or LLM generation)
         if self.is_distress_message(cleaned):
             self._serious_turns_remaining = sticky_cfg
-            reply = self._templates.get(
+            helpline = str(
+                self.config.get(
+                    "persona",
+                    "crisis_helpline",
+                    "Tele-MANAS (India 24/7 toll-free mental health helpline): dial 14416 or 1800-891-4416",
+                )
+            ).strip()
+            raw_reply = self._templates.get(
                 "serious_distress_support",
                 (
                     "Hey, I can hear how heavy things feel right now, and I care about your safety. "
                     "Because I'm a local AI program and not a counselor or doctor, please reach out right now "
-                    "to a trusted friend, family member, or a local crisis support professional who can really "
-                    "be there with you. You don't have to carry this alone."
+                    "to a trusted friend, family member, or a crisis support professional ({crisis_helpline}). "
+                    "You don't have to carry this alone."
                 ),
             )
+            if "{crisis_helpline}" in raw_reply:
+                reply = raw_reply.replace("{crisis_helpline}", helpline)
+            else:
+                reply = f"{raw_reply} ({helpline})"
             return PersonaDecision(
                 mood=LaxMood.SERIOUS,
                 avatar_expression="serious",
@@ -223,19 +247,18 @@ class PersonaEngine:
                     dynamic_turn_suffix="",
                 )
 
-        # 4. Short direct compliment -> use fixed [blush_response] template if utterance is a pure compliment (<= 10 words and no '?')
+        # 4. Short direct compliment -> rotate across the 4 blush response variants if <= 6 words and no '?';
+        # longer compliments go to the LLM with LaxMood.BLUSHING so she replies dynamically in character.
         is_compliment = any(pat.search(cleaned) for pat in COMPLIMENT_BLUSH_PATTERNS)
-        if is_compliment and "?" not in cleaned and len(cleaned.split()) <= 10 and self._serious_turns_remaining == 0:
-            blush_tmpl = self._templates.get("blush_response")
-            if blush_tmpl:
-                return PersonaDecision(
-                    mood=LaxMood.BLUSHING,
-                    avatar_expression="blushing",
-                    fixed_reply=blush_tmpl,
-                    is_distress=False,
-                    static_system_prompt="",
-                    dynamic_turn_suffix="",
-                )
+        if is_compliment and "?" not in cleaned and len(cleaned.split()) <= 6 and self._serious_turns_remaining == 0:
+            return PersonaDecision(
+                mood=LaxMood.BLUSHING,
+                avatar_expression="blushing",
+                fixed_reply=self._next_blush_template(),
+                is_distress=False,
+                static_system_prompt="",
+                dynamic_turn_suffix="",
+            )
 
         # 5. Sticky serious mode or configured default mood + emotion & compliment adaptation
         default_mood_str = str(self.config.get("persona", "default_mood", "playful")).lower()

@@ -44,7 +44,7 @@ barge_in_open_speaker_rms_floor = 0.035
 barge_in_bleed_ratio = 1.15
 input_device_index = -1
 output_device_index = -1
-silence_timeout_ms = 3500
+post_wake_wait_s = 4.5
 trim_silence_rms_threshold = 0.018
 
 [vad]
@@ -62,8 +62,8 @@ encoder_name = "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
 decoder_name = "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
 joiner_name = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
 tokens_name = "tokens.txt"
+bpe_model_name = "bpe.model"
 keywords_file = "models/sherpa/keywords.txt"
-keywords_phonemes = "▁HEY ▁L A X @Hey LAX"
 keywords_score = 1.5
 keywords_threshold = 0.25
 
@@ -104,6 +104,7 @@ teasing_level = 0.7
 honest_ai_disclosure = true
 speak_greeting_on_wake = false
 serious_sticky_turns = 3
+crisis_helpline = "Tele-MANAS (India 24/7 toll-free mental health helpline): dial 14416 or 1800-891-4416"
 
 [emotion]
 speech_classifier_path = "models/emotion/speech_emotion_clf.npz"

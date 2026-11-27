@@ -46,8 +46,8 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
     current_state = LaxState.IDLE
     latest_playback_rms: float = 0.0
     idle_poll_s: float = max(0.01, float(config.get("app", "idle_poll_ms", 25)) / 1000.0)
-    # Wait up to silence_timeout_s for speech to START after "Hey LAX"; once speaking starts, Silero VAD waits until user finishes
-    silence_timeout_s: float = max(2.5, float(config.get("audio", "silence_timeout_ms", 900)) / 1000.0 * 4.5)
+    # Wait up to post_wake_wait_s (default 4.5s) for speech to START after "Hey LAX"; once speaking starts, Silero VAD waits until user finishes
+    post_wake_wait_s: float = max(2.0, float(config.get("audio", "post_wake_wait_s", 4.5)))
     listening_entered_at: float = 0.0
     speech_detected_since_wake: bool = False
     last_mic_level_emit: float = 0.0
@@ -119,7 +119,7 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
                     chunk_turn_id = int(msg.payload.get("turn_id", 0))
                     if pcm_bytes:
                         pcm_arr = np.frombuffer(pcm_bytes, dtype=np.float32)
-                        playback.enqueue_pcm(pcm_arr, turn_id=chunk_turn_id)
+                        playback.enqueue_pcm(chunk_turn_id, pcm_arr)
                 elif msg.event == EventType.TTS_STOP_CLEAR:
                     new_tid = msg.payload.get("turn_id")
                     playback.stop_and_clear(new_turn_id=int(new_tid) if new_tid is not None else None)
@@ -212,10 +212,10 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
                 elif (
                     not speech_detected_since_wake
                     and listening_entered_at > 0.0
-                    and (time.monotonic() - listening_entered_at) >= silence_timeout_s
+                    and (time.monotonic() - listening_entered_at) >= post_wake_wait_s
                 ):
-                    # Only time out if NO post-wake speech started within silence_timeout_s after "Hey LAX"
-                    logger.info("No speech started within %.1fs after wake word; returning to IDLE.", silence_timeout_s)
+                    # Only time out if NO post-wake speech started within post_wake_wait_s after "Hey LAX"
+                    logger.info("No speech started within %.1fs after wake word; returning to IDLE.", post_wake_wait_s)
                     vad.reset()
                     current_state = LaxState.IDLE
                     listening_entered_at = 0.0
