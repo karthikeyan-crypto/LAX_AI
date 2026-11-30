@@ -76,7 +76,7 @@ class PiperTtsEngine:
         try:
             vits_cfg = sherpa_onnx.OfflineTtsVitsModelConfig(
                 model=str(self.model_path),
-                lexicon="",
+                lexicon=str(self.model_path.parent / "lexicon-en-us.txt"),
                 tokens=str(tokens_file),
                 data_dir=str(data_dir),
                 noise_scale=self.noise_scale,
