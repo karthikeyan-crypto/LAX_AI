@@ -11,6 +11,7 @@ from typing import Any
 
 from lax.automation.audit import AutomationAuditLogger
 from lax.automation.tools import (
+    adjust_windows_volume,
     mute_windows_volume,
     open_allowlisted_application,
     open_allowlisted_website,
@@ -22,12 +23,93 @@ from lax.automation.tools import (
 from lax.brain.llm_client import LlamaServerClient
 from lax.core.config import LaxConfig
 
-# Require an explicit volume-setting verb ("set", "turn", "change", "adjust") so "volume 2 of the book" never triggers
+# Volume commands are matched locally and deterministically; no LLM is needed.
+# Keep the target explicit so unrelated uses of the word "volume" do not trigger actions.
+_VOLUME_TARGET = (
+    r"(?:(?:the|my)\s+)?"
+    r"(?:(?:laptop|computer|system|windows|speaker|master)\s+)*"
+    r"(?:master\s+)?volume"
+)
+_VOLUME_SMALL_NUMBER = (
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
+    r"eighteen|nineteen)"
+)
+_VOLUME_TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_VOLUME_NUMBER = rf"(?:\d{{1,3}}|one\s+hundred|{_VOLUME_TENS}(?:\s+{_VOLUME_SMALL_NUMBER})?|{_VOLUME_SMALL_NUMBER})"
+
 VOLUME_SET_RE = re.compile(
-    r"\b(?:set|turn|change|adjust)\s+(?:the\s+|my\s+)?(?:system\s+|speaker\s+|windows\s+)?volume\s+(?:to\s+|down\s+to\s+|up\s+to\s+)?(\d{1,3})\s*%?\b",
+    rf"\b(?:set|turn|change|adjust|make|put)\s+{_VOLUME_TARGET}"
+    rf"\s+(?:(?:to|at|down\s+to|up\s+to)\s+)?({_VOLUME_NUMBER})\s*%?\b",
     re.I,
 )
-VOLUME_MUTE_RE = re.compile(r"\b(mute|unmute)\s+(?:the\s+|my\s+)?(?:volume|audio|sound|speakers)\b", re.I)
+VOLUME_PRESET_RE = re.compile(
+    rf"\b(?:set|turn|change|adjust|make|put)\s+{_VOLUME_TARGET}"
+    r"\s+(?:(?:to|at)\s+)?(low|quiet|quieter|medium|normal|high|loud|louder|maximum|max|minimum|min)\b",
+    re.I,
+)
+VOLUME_UP_RE = re.compile(
+    rf"\b(?:increase|raise|boost)\s+{_VOLUME_TARGET}\b|"
+    rf"\bturn\s+{_VOLUME_TARGET}\s+up\b|\bvolume\s+up\b",
+    re.I,
+)
+VOLUME_DOWN_RE = re.compile(
+    rf"\b(?:decrease|lower|reduce)\s+{_VOLUME_TARGET}\b|"
+    rf"\bturn\s+{_VOLUME_TARGET}\s+down\b|\bvolume\s+down\b",
+    re.I,
+)
+VOLUME_MUTE_RE = re.compile(
+    r"\b(mute|unmute)\s+(?:(?:the|my)\s+)?"
+    r"(?:(?:laptop|computer|system|windows)\s+)?"
+    r"(?:master\s+)?(?:volume|audio|sound|speakers?|laptop|computer|system)\b",
+    re.I,
+)
+VOLUME_TOGGLE_RE = re.compile(
+    r"\bturn\s+(off|on)\s+(?:(?:the|my)\s+)?"
+    r"(?:(?:laptop|computer|system|windows)\s+)?(?:volume|audio|sound|speakers?)\b|"
+    r"\bturn\s+(?:(?:the|my)\s+)?(?:volume|audio|sound|speakers?)\s+(off|on)\b",
+    re.I,
+)
+
+
+def _parse_volume_number(raw: str) -> int:
+    """Convert a numeric or spoken English volume level (for example, 'twenty five') to int."""
+    cleaned = raw.strip().lower()
+    if cleaned.isdigit():
+        return int(cleaned)
+    small = {
+        "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+        "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+        "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+        "fourteen": 14, "fifteen": 15, "sixteen": 16,
+        "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    }
+    tens = {
+        "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+        "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+    }
+    if cleaned == "one hundred":
+        return 100
+    if cleaned in small:
+        return small[cleaned]
+    parts = cleaned.split()
+    if len(parts) == 2 and parts[0] in tens and parts[1] in small and small[parts[1]] < 10:
+        return tens[parts[0]] + small[parts[1]]
+    if cleaned in tens:
+        return tens[cleaned]
+    raise ValueError(f"Unrecognized volume level: {raw}")
+
+
+def _volume_preset_level(raw: str) -> int:
+    """Map natural-language volume presets to predictable Windows volume percentages."""
+    presets = {
+        "quiet": 10, "quieter": 10, "low": 20,
+        "medium": 50, "normal": 50,
+        "high": 80, "loud": 80, "louder": 80,
+        "max": 100, "maximum": 100,
+        "min": 0, "minimum": 0,
+    }
+    return presets[raw.lower()]
 OPEN_APP_RE = re.compile(r"\b(?:open|launch|start)\s+(notepad|calculator|explorer|task[ _]manager)\b", re.I)
 OPEN_SITE_RE = re.compile(r"\b(?:open|go to|browse)\s+(github|python[ _]docs|local[ _]docs)\b", re.I)
 RUN_SCRIPT_RE = re.compile(r"\b(?:run|execute)\s+(?:script\s+)?(check_hardware)\b", re.I)
@@ -121,7 +203,7 @@ class ToolRegistry:
         """Return True if the proposed tool and target exist in allowlist.json (distinct from runtime execution success)."""
         t = proposal.tool_name
         a = proposal.args
-        if t in ("set_volume", "mute_volume", "search_files"):
+        if t in ("set_volume", "adjust_volume", "mute_volume", "search_files"):
             return True
         if t == "open_app":
             return str(a.get("app", "")).lower() in self.allowlist.get("applications", {})
@@ -162,12 +244,33 @@ class ToolRegistry:
         # 1. Rule-first matching
         m_vol = VOLUME_SET_RE.search(cleaned)
         if m_vol:
-            lvl = max(0, min(100, int(m_vol.group(1))))
+            lvl = max(0, min(100, _parse_volume_number(m_vol.group(1))))
             return AutomationProposal("set_volume", {"level": lvl}, False, f"Set volume to {lvl}%")
+
+        m_preset = VOLUME_PRESET_RE.search(cleaned)
+        if m_preset:
+            lvl = _volume_preset_level(m_preset.group(1))
+            return AutomationProposal("set_volume", {"level": lvl}, False, f"Set volume to {lvl}%")
+
+        m_up = VOLUME_UP_RE.search(cleaned)
+        if m_up:
+            return AutomationProposal("adjust_volume", {"delta": 10}, False, "Increase volume by 10%")
+
+        m_down = VOLUME_DOWN_RE.search(cleaned)
+        if m_down:
+            return AutomationProposal("adjust_volume", {"delta": -10}, False, "Decrease volume by 10%")
 
         m_mute = VOLUME_MUTE_RE.search(cleaned)
         if m_mute:
             is_mute = m_mute.group(1).lower() == "mute"
+            return AutomationProposal(
+                "mute_volume", {"mute": is_mute}, False, f"{'Mute' if is_mute else 'Unmute'} audio"
+            )
+
+        m_toggle = VOLUME_TOGGLE_RE.search(cleaned)
+        if m_toggle:
+            toggle_word = (m_toggle.group(1) or m_toggle.group(2)).lower()
+            is_mute = toggle_word == "off"
             return AutomationProposal(
                 "mute_volume", {"mute": is_mute}, False, f"{'Mute' if is_mute else 'Unmute'} audio"
             )
@@ -307,6 +410,8 @@ class ToolRegistry:
 
         if t == "set_volume":
             ok, msg = set_windows_volume(int(a.get("level", 50)))
+        elif t == "adjust_volume":
+            ok, msg = adjust_windows_volume(int(a.get("delta", 0)))
         elif t == "mute_volume":
             ok, msg = mute_windows_volume(bool(a.get("mute", True)))
         elif t == "open_app":
