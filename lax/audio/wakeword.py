@@ -18,13 +18,13 @@ except ImportError:
     sherpa_onnx = None  # type: ignore[assignment]
 
 LEADING_WAKE_RE = re.compile(
-    r"^\s*(?:hey\s+lax|hi\s+lax|okay\s+lax|ok\s+lax|lax)\b[\s,.!?]*",
+    r"^\s*(?:lax\s+daddys\s+home|hey\s+lax|hi\s+lax|okay\s+lax|ok\s+lax|lax)\b[\s,.!?]*",
     re.I,
 )
 
 
 def strip_leading_wake_phrase(transcript: str) -> str:
-    """Strip any leading 'Hey LAX' tokens captured in the post-wake utterance so templates and confirmations match cleanly."""
+    """Strip the configured wake phrase or common aliases captured in the post-wake utterance so templates and confirmations match cleanly."""
     return LEADING_WAKE_RE.sub("", transcript).strip()
 
 
