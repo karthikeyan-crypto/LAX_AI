@@ -33,7 +33,7 @@ class LaxDesktopApp:
         self.headphone_var = tk.BooleanVar(value=bool(self.config.get("audio", "headphone_mode", False)))
         self.possessive_var = tk.BooleanVar(value=bool(self.config.get("persona", "mild_possessiveness", True)))
         self.state_text_var = tk.StringVar(value="STATE: IDLE")
-        self.partial_asr_var = tk.StringVar(value="Voice Input: Waiting for 'Hey LAX'...")
+        self.partial_asr_var = tk.StringVar(value="Voice Input: Waiting for 'LAX DADDYS HOME'...")
         default_mood = str(self.config.get("persona", "default_mood", "playful")).title()
         self.emotion_text_var = tk.StringVar(value=f"Mood: {default_mood} | Signal: Neutral")
         self.ram_text_var = tk.StringVar(value="RAM: Monitoring...")
@@ -66,11 +66,9 @@ class LaxDesktopApp:
             160,
             180,
             text=(
-                "Place approved layered PNG art in:\n"
+                "Place lax_avatar.gif in:\n"
                 "lax/gui/assets/\n\n"
-                "body.png, eyes_open.png, eyes_closed.png,\n"
-                "mouth_smile.png, mouth_open.png,\n"
-                "mouth_neutral.png, blush_overlay.png"
+                "or provide all 7 layered PNG files."
             ),
             fill="#64748b",
             font=("Segoe UI", 9),
@@ -442,7 +440,7 @@ class LaxDesktopApp:
                 self.state_text_var.set(f"STATE: {st}")
                 if st == "IDLE":
                     self.avatar.reset_expression()
-                    self.partial_asr_var.set("Voice Input: Waiting for 'Hey LAX'...")
+                    self.partial_asr_var.set("Voice Input: Waiting for 'LAX DADDYS HOME'...")
                 elif st == "LISTENING":
                     self.partial_asr_var.set("Voice Input: Listening...")
             elif msg.event == EventType.MIC_LEVEL:
