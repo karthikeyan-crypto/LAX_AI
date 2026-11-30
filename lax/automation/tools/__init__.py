@@ -44,6 +44,19 @@ def set_windows_volume(level_percent: int) -> tuple[bool, str]:
         return False, f"I couldn't adjust the Windows volume right now ({exc})."
 
 
+def adjust_windows_volume(delta_percent: int) -> tuple[bool, str]:
+    """Increase or decrease Windows master volume by a percentage-point delta."""
+    try:
+        volume = _get_pycaw_volume_interface()
+        current = int(round(float(volume.GetMasterVolumeLevelScalar()) * 100))
+        updated = max(0, min(100, current + int(delta_percent)))
+        volume.SetMasterVolumeLevelScalar(updated / 100.0, None)
+        direction = "increased" if updated >= current else "decreased"
+        return True, f"I {direction} your Windows volume to {updated} percent."
+    except Exception as exc:
+        return False, f"I couldn't adjust the Windows volume right now ({exc})."
+
+
 def mute_windows_volume(mute: bool = True) -> tuple[bool, str]:
     """Mute or unmute Windows master audio using pycaw."""
     try:
