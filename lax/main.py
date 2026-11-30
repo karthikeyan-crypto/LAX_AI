@@ -1,10 +1,10 @@
 """Phase 14: LAX Full Multiprocessing Integration & Optimization Entrypoint.
 
 Coordinates 3 child processes (`LAX-Audio`, `LAX-Speech`, `LAX-Brain`) plus the main GUI process connected via multiprocessing queues:
-1. LAX-Audio  (capture, short post-wake tail buffer, Silero VAD, English GigaSpeech KWS "Hey LAX", speaker verification, barge-in, persistent OutputStream playback)
+1. LAX-Audio  (capture, short post-wake tail buffer, Silero VAD, English GigaSpeech KWS (configured wake phrase), speaker verification, barge-in, persistent OutputStream playback)
 2. LAX-Speech (streaming ASR with partial text emission via sherpa-onnx, in-process Piper VITS TTS via sherpa-onnx)
 3. LAX-Brain  (threaded llama-server turn worker, turn-tagged sentence accounting, background idle consolidation, persona, emotion, SQLite FTS5 memory, automation)
-4. Main GUI   (Tkinter desktop window + Voice Activity Indicator meter + pre-composited layered PNG avatar with lip-sync)
+4. Main GUI   (Tkinter desktop window + Voice Activity Indicator meter + animated GIF or layered-PNG avatar with lip-sync)
 """
 
 from __future__ import annotations
@@ -159,10 +159,8 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
                     listening_entered_at = time.monotonic()
                     speech_detected_since_wake = False
                     vad.reset()
-                    # Seed VAD with the brief 220ms tail buffer without marking speech_detected_since_wake True yet,
-                    # so saying only "Hey LAX" followed by silence still triggers the post-wake silence timeout.
-                    for pre_frame in preroll_ring:
-                        vad.process_frame(pre_frame)
+                    # Start with fresh microphone frames after the wake phrase.
+                    # Do not feed wake-phrase tail audio into VAD as if it were the user's command.
                     preroll_ring.clear()
                     bus.safe_put(bus.brain_queue, IpcMessage(event=EventType.WAKE_DETECTED, source="audio"))
 
@@ -173,6 +171,14 @@ def run_audio_process(config_path: Path, bus: IpcBus) -> None:
 
                 if completed_utt is not None and speech_detected_since_wake:
                     listening_entered_at = 0.0
+                    sample_rate = int(config.get("audio", "sample_rate", 16000))
+                    duration_s = float(completed_utt.size) / max(1, sample_rate)
+                    input_rms = float(np.sqrt(np.mean(np.square(completed_utt)))) if completed_utt.size else 0.0
+                    input_peak = float(np.max(np.abs(completed_utt))) if completed_utt.size else 0.0
+                    logger.info(
+                        "Speaker input: duration=%.2fs, RMS=%.4f, peak=%.4f",
+                        duration_s, input_rms, input_peak,
+                    )
                     verified, score = speaker.verify_utterance(completed_utt)
                     if verified:
                         bus.safe_put(
