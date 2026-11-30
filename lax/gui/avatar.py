@@ -1,6 +1,9 @@
-"""Layered PNG Avatar Engine (Tkinter + Pillow) with pre-composited caching, blinking, breathing, blush, and RMS lip-sync.
+"""Animated GIF or layered-PNG avatar renderer for the LAX Tkinter GUI.
 
-Requires owner-provided/approved layered PNG files in lax/gui/assets/ (does not generate synthetic art in code).
+A silent animated GIF named ``lax_avatar.gif`` is preferred when present in
+``lax/gui/assets/``. GIF frames are decoded one at a time to keep memory usage
+low. If the GIF is absent or invalid, the original seven-layer PNG renderer is
+used as a fallback.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ REQUIRED_AVATAR_LAYERS: tuple[tuple[str, str], ...] = (
 
 
 class AvatarCompositor:
-    """Loads and caches owner-provided layered PNG combinations (body, eyes, mouth, blush overlay) for low-CPU Tkinter rendering."""
+    """Render a low-memory animated GIF or the original layered PNG avatar."""
 
     def __init__(self, config: LaxConfig, size: tuple[int, int] = (320, 380)) -> None:
         self.config = config
@@ -36,20 +39,64 @@ class AvatarCompositor:
         )
         self.assets_dir.mkdir(parents=True, exist_ok=True)
 
+        self._gif: Image.Image | None = None
+        self._gif_frame_count = 0
+        self._gif_durations: list[int] = []
+        self._gif_frame_index = -1
+        self._gif_next_frame_at = 0.0
+        self._gif_photo: ImageTk.PhotoImage | None = None
+        # The GUI's avatar canvas is 320x360. Keep GIFs at that display size.
+        self._gif_display_size = (320, 360)
+
         self._raw_layers: dict[str, Image.Image] = {}
         self._composite_cache: dict[tuple[str, str, bool], Image.Image] = {}
         self._photo_cache: dict[tuple[str, str, bool, int], ImageTk.PhotoImage] = {}
-        self.assets_available: bool = self._load_layers()
-        if self.assets_available:
+        # Prefer the user's single-file animated avatar. Fall back to the
+        # existing seven-layer PNG setup if the GIF is missing or invalid.
+        self.assets_available = self._load_gif() or self._load_layers()
+        if self._gif is None and self.assets_available:
             self._precomposite_all()
 
-        self.expression: str = "smiling"  # "smiling" | "blushing" | "speaking" | "serious"
+        self.expression: str = "smiling"
         self.audio_rms: float = 0.0
         self.lipsync_threshold: float = float(self.config.get("gui", "lipsync_threshold_rms", 0.025))
 
         self._next_blink_at: float = time.monotonic() + 3.0
         self._blink_end_at: float = 0.0
         self._start_time: float = time.monotonic()
+
+    def _load_gif(self) -> bool:
+        """Open lax_avatar.gif and cache only its frame timings, not its pixels."""
+        gif_path = self.assets_dir / "lax_avatar.gif"
+        if not gif_path.is_file():
+            return False
+
+        try:
+            gif = Image.open(gif_path)
+            if gif.format != "GIF":
+                gif.close()
+                return False
+
+            frame_count = int(getattr(gif, "n_frames", 1))
+            durations: list[int] = []
+            for frame_index in range(frame_count):
+                gif.seek(frame_index)
+                durations.append(max(40, int(gif.info.get("duration", 100))))
+            gif.seek(0)
+
+            self._gif = gif
+            self._gif_frame_count = frame_count
+            self._gif_durations = durations or [100]
+            self._gif_frame_index = -1
+            self._gif_next_frame_at = 0.0
+            return True
+        except Exception:
+            try:
+                gif.close()  # type: ignore[possibly-undefined]
+            except Exception:
+                pass
+            self._gif = None
+            return False
 
     def missing_layer_filenames(self) -> list[str]:
         """Return list of required PNG layer filenames missing from lax/gui/assets/."""
@@ -86,8 +133,29 @@ class AvatarCompositor:
         if self.expression != "serious":
             self.expression = "smiling"
 
+    def _get_gif_frame(self) -> ImageTk.PhotoImage | None:
+        """Decode only the current GIF frame, retaining one Tk image in memory."""
+        if self._gif is None or self._gif_frame_count < 1:
+            return None
+
+        now = time.monotonic()
+        if self._gif_photo is None or now >= self._gif_next_frame_at:
+            self._gif_frame_index = (self._gif_frame_index + 1) % self._gif_frame_count
+            self._gif.seek(self._gif_frame_index)
+            frame = self._gif.convert("RGBA")
+            if frame.size != self._gif_display_size:
+                frame = frame.resize(self._gif_display_size, Image.Resampling.BILINEAR)
+            self._gif_photo = ImageTk.PhotoImage(frame)
+            delay_ms = self._gif_durations[self._gif_frame_index]
+            self._gif_next_frame_at = now + (delay_ms / 1000.0)
+
+        return self._gif_photo
+
     def get_current_frame(self) -> tuple[ImageTk.PhotoImage | None, int]:
-        """Return (cached_PhotoImage_or_None, vertical_breathing_offset_px) for the current animation tick."""
+        """Return the current Tk image and a vertical breathing offset."""
+        if self._gif is not None:
+            return self._get_gif_frame(), 0
+
         if not self.assets_available:
             return None, 0
 
