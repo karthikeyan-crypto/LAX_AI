@@ -1,21 +1,42 @@
+<a id="top"></a>
+
 <div align="center">
 
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f2027,50:203a43,100:2c5364&height=230&section=header&text=LAX&fontSize=84&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Local%20AI%20eXperience&descAlignY=62&descSize=24" width="100%" alt="LAX banner"/>
+
 # ⚡ LAX — Local AI eXperience
+
+<a href="https://github.com/karthikeyan-crypto/LAX_AI"><img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&pause=1400&color=36BCF7&center=true&vCenter=true&width=720&height=40&lines=Offline-first+desktop+AI;Engineered+for+the+laptop+you+actually+own;Voice+%2B+text+%C2%B7+CPU-only+%C2%B7+local-first" alt="Typing animation"/></a>
 
 **Offline-first desktop AI. Engineered for the laptop you actually own.**
 
 A resource-aware voice and text AI companion for Windows, designed around local CPU inference and a strict memory budget.
 
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)
-![Local first](https://img.shields.io/badge/AI-Local--First-2E8B57)
-![CPU inference](https://img.shields.io/badge/Inference-CPU--Only-555555)
-![llama.cpp](https://img.shields.io/badge/Runtime-llama.cpp-7F52FF)
-![Development status](https://img.shields.io/badge/Status-Active%20Development-orange)
+<img src="https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11"/>
+<img src="https://img.shields.io/badge/Platform-Windows%2010/11-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Platform Windows 10/11"/>
+<img src="https://img.shields.io/badge/AI-Local-First-2E8B57?style=for-the-badge&logo=probot&logoColor=white" alt="AI Local-First"/>
+<img src="https://img.shields.io/badge/Inference-CPU-Only-555555?style=for-the-badge&logo=intel&logoColor=white" alt="Inference CPU-Only"/>
+<br/>
+<img src="https://img.shields.io/badge/Runtime-llama.cpp-7F52FF?style=for-the-badge&logo=cplusplus&logoColor=white" alt="Runtime llama.cpp"/>
+<img src="https://img.shields.io/badge/Memory-SQLite%20FTS5-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="Memory SQLite FTS5"/>
+<img src="https://img.shields.io/badge/Voice-sherpa-onnx-005CED?style=for-the-badge&logo=onnx&logoColor=white" alt="Voice sherpa-onnx"/>
+<img src="https://img.shields.io/badge/Status-Active%20Development-orange?style=for-the-badge&logo=githubactions&logoColor=white" alt="Status Active Development"/>
+
+<br/>
+
+<a href="https://github.com/karthikeyan-crypto/LAX_AI/stargazers"><img src="https://img.shields.io/github/stars/karthikeyan-crypto/LAX_AI?style=flat-square&logo=github&color=yellow" alt="Stars"/></a>
+<a href="https://github.com/karthikeyan-crypto/LAX_AI/commits/main"><img src="https://img.shields.io/github/last-commit/karthikeyan-crypto/LAX_AI?style=flat-square&color=blue" alt="Last commit"/></a>
+<a href="https://github.com/karthikeyan-crypto/LAX_AI/issues"><img src="https://img.shields.io/github/issues/karthikeyan-crypto/LAX_AI?style=flat-square&color=red" alt="Issues"/></a>
+
+<br/>
+
+[**🧩 Architecture**](#-2-system-architecture) &nbsp;·&nbsp; [**🚀 Setup**](#-10-setup-and-installation) &nbsp;·&nbsp; [**🔧 Configuration**](#-11-configuration-reference) &nbsp;·&nbsp; [**📊 Benchmarks**](#-12-benchmarking-and-performance-methodology) &nbsp;·&nbsp; [**🚧 Limitations**](#-13-current-limitations) &nbsp;·&nbsp; [**🔒 Security**](#-14-security-and-privacy)
 
 </div>
 
----
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
 
 > [!NOTE]
 > **Project philosophy** — LAX is built to make useful AI fit the hardware that is actually available. Every model, process, thread, context window, audio buffer, and optional feature has a resource cost.
@@ -24,7 +45,7 @@ LAX is a local-first voice and text AI application for Windows 10/11. I built it
 
 The project is developed on a modest machine with an Intel Core i3 CPU, 4 GB RAM, integrated graphics, no discrete GPU, and no AVX2 support. The checked-in configuration uses **Qwen2.5-0.5B-Instruct in Q4_K_M GGUF format** with CPU-only inference. Models and personal runtime data are downloaded or created locally and are not committed to this repository.
 
-## At a glance
+## 🔭 At a glance
 
 | | Technical snapshot |
 |:--|:--|
@@ -35,7 +56,7 @@ The project is developed on a modest machine with an Intel Core i3 CPU, 4 GB RAM
 | **Application stack** | Python 3.11 · Tkinter · SQLite/FTS5 · ONNX Runtime |
 | **Data boundary** | Conversation memory, voiceprint, logs, and models stay on the device |
 
-## Core capabilities
+## ✨ Core capabilities
 
 | 🎙️ **Voice interface** | 🧠 **Local intelligence** | 💾 **Persistent memory** |
 |:--|:--|:--|
@@ -46,29 +67,32 @@ The project is developed on a modest machine with an Intel Core i3 CPU, 4 GB RAM
 | Rule-first commands, Windows volume control, and explicitly allowlisted targets | Tkinter chat interface, live captions, activity feedback, and an animated avatar | Loopback-only LLM server, local data, speaker checks, confirmations, and action audit logs |
 
 <details>
-<summary><strong>📚 Explore the documentation</strong></summary>
+<summary><strong>📚 Explore the documentation</strong> &nbsp;<sub>(click to expand)</sub></summary>
 
-- [1. Engineering goals](#1-engineering-goals)
-- [2. System architecture](#2-system-architecture)
-- [3. Voice interaction pipeline](#3-voice-interaction-pipeline)
-- [4. Local LLM inference and resource controls](#4-local-llm-inference-and-resource-controls)
-- [5. Memory and conversation context](#5-memory-and-conversation-context)
-- [6. Emotion and persona layer](#6-emotion-and-persona-layer)
-- [7. Allowlisted desktop automation](#7-allowlisted-desktop-automation)
-- [8. Desktop GUI and avatar](#8-desktop-gui-and-avatar)
-- [9. Repository layout](#9-repository-layout)
-- [10. Setup and installation](#10-setup-and-installation)
-- [11. Configuration reference](#11-configuration-reference)
-- [12. Benchmarking and performance methodology](#12-benchmarking-and-performance-methodology)
-- [13. Current limitations](#13-current-limitations)
-- [14. Security and privacy](#14-security-and-privacy)
-- [15. Project status](#15-project-status)
-- [License](#license)
+- [1. Engineering goals](#-1-engineering-goals)
+- [2. System architecture](#-2-system-architecture)
+- [3. Voice interaction pipeline](#-3-voice-interaction-pipeline)
+- [4. Local LLM inference and resource controls](#-4-local-llm-inference-and-resource-controls)
+- [5. Memory and conversation context](#-5-memory-and-conversation-context)
+- [6. Emotion and persona layer](#-6-emotion-and-persona-layer)
+- [7. Allowlisted desktop automation](#-7-allowlisted-desktop-automation)
+- [8. Desktop GUI and avatar](#-8-desktop-gui-and-avatar)
+- [9. Repository layout](#-9-repository-layout)
+- [10. Setup and installation](#-10-setup-and-installation)
+- [11. Configuration reference](#-11-configuration-reference)
+- [12. Benchmarking and performance methodology](#-12-benchmarking-and-performance-methodology)
+- [13. Current limitations](#-13-current-limitations)
+- [14. Security and privacy](#-14-security-and-privacy)
+- [15. Project status](#-15-project-status)
+- [License](#-license)
 
 </details>
 
----
-## 1. Engineering goals
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🎯 1. Engineering goals
 
 | Goal | Design decision |
 |---|---|
@@ -81,22 +105,29 @@ The project is developed on a modest machine with an Intel Core i3 CPU, 4 GB RAM
 | Keep personal data local | SQLite memory, voiceprint, logs, and model files stay on the device |
 | Restrict desktop actions | Deterministic command matching, explicit allowlist, speaker verification, and confirmation for risky actions |
 
-This is a **hardware-constrained desktop AI project**, not a claim that a 0.5B model has the reasoning quality of a large cloud model. The smaller model is an intentional compatibility trade-off. It is useful for testing a fully local architecture on limited hardware, but it can still misunderstand requests, repeat itself, or produce weak answers.
+> [!IMPORTANT]
+> This is a **hardware-constrained desktop AI project**, not a claim that a 0.5B model has the reasoning quality of a large cloud model. The smaller model is an intentional compatibility trade-off. It is useful for testing a fully local architecture on limited hardware, but it can still misunderstand requests, repeat itself, or produce weak answers.
 
-## 2. System architecture
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🧩 2. System architecture
 
 LAX runs a Tkinter main process and three worker processes. Inter-process communication uses message queues defined in `lax/core/ipc.py`. Audio, speech, and reasoning workloads are separated so a slow LLM response does not directly block microphone capture or GUI event handling.
 
 ```mermaid
 flowchart TB
-    U[User: microphone or chat input]
-    GUI[Main GUI process\nTkinter + avatar + memory controls]
-    A[LAX-Audio process\nCapture + VAD + wake word + speaker check]
-    S[LAX-Speech process\nStreaming ASR + Piper TTS]
-    B[LAX-Brain process\nContext + persona + memory + automation]
-    L[llama.cpp server\nQwen2.5-0.5B Q4_K_M]
+    U([User: microphone or chat input])
+    GUI[Main GUI process<br/>Tkinter + avatar + memory controls]
+    A[LAX-Audio process<br/>Capture + VAD + wake word + speaker check]
+    S[LAX-Speech process<br/>Streaming ASR + Piper TTS]
+    B[LAX-Brain process<br/>Context + persona + memory + automation]
+    L[llama.cpp server<br/>Qwen2.5-0.5B Q4_K_M]
     DB[(SQLite + FTS5 memory)]
-    WIN[Approved Windows actions]
+    WIN[/Approved Windows actions/]
 
     U --> A
     U --> GUI
@@ -108,6 +139,19 @@ flowchart TB
     B <--> DB
     B --> WIN
     S --> GUI
+
+    classDef user fill:#6e40c9,stroke:#d2a8ff,color:#fff,stroke-width:2px
+    classDef ui fill:#1f6feb,stroke:#79c0ff,color:#fff,stroke-width:2px
+    classDef audio fill:#0e8a6d,stroke:#56d4a8,color:#fff,stroke-width:2px
+    classDef speech fill:#bf8700,stroke:#f2cc60,color:#fff,stroke-width:2px
+    classDef brain fill:#cf222e,stroke:#ff7b72,color:#fff,stroke-width:2px
+    classDef store fill:#30363d,stroke:#8b949e,color:#fff,stroke-width:2px
+    class U user
+    class GUI ui
+    class A audio
+    class S speech
+    class B brain
+    class L,DB,WIN store
 ```
 
 ### Process responsibilities
@@ -121,7 +165,32 @@ flowchart TB
 
 The workers communicate through typed IPC events rather than sharing GUI objects or directly calling each other's internal functions. Imports are performed inside worker entry points where practical, reducing unnecessary module loading in processes that do not need those libraries.
 
-## 3. Voice interaction pipeline
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🎤 3. Voice interaction pipeline
+
+```mermaid
+flowchart LR
+    M([Mic<br/>16 kHz mono · 30 ms]) --> V[Silero VAD]
+    V --> K[Wake word<br/>Zipformer KWS]
+    K --> SV[Speaker verification<br/>WeSpeaker CAM++]
+    SV --> ASR[Streaming ASR<br/>int8 Zipformer]
+    ASR --> BR[LAX-Brain<br/>llama.cpp]
+    BR --> T[Piper TTS<br/>Amy medium]
+    T --> P([Playback])
+    P -. verified barge-in .-> BR
+
+    classDef io fill:#6e40c9,stroke:#d2a8ff,color:#fff,stroke-width:2px
+    classDef st fill:#0e8a6d,stroke:#56d4a8,color:#fff,stroke-width:2px
+    classDef br fill:#cf222e,stroke:#ff7b72,color:#fff,stroke-width:2px
+    class M,P io
+    class V,K,SV,ASR,T st
+    class BR br
+```
 
 ### 3.1 Audio capture and wake detection
 
@@ -174,9 +243,14 @@ Some names, expressive spellings, numbers, or uncommon words can be missing from
 
 LAX can detect an enrolled owner's speech while it is speaking. A verified barge-in interrupts the active response, cancels the current LLM stream, and clears queued playback. Playback messages carry turn identifiers so stale audio chunks from an older response can be discarded.
 
----
 
-## 4. Local LLM inference and resource controls
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🧠 4. Local LLM inference and resource controls
 
 ### Default model
 
@@ -208,9 +282,14 @@ A larger model can improve instruction following and conversation quality, but i
 
 The project documents larger optional models, but they are **not the configured default**. Benchmark them on the target laptop before changing the configuration. The 0.5B model is also a known quality limitation: prompt engineering can improve consistency, but cannot turn a small model into a larger reasoning model.
 
----
 
-## 5. Memory and conversation context
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 💾 5. Memory and conversation context
 
 LAX separates short-term conversational context from persistent memory.
 
@@ -238,23 +317,35 @@ Retrieval starts with FTS5 candidates and ranks them using text-match order, dec
 
 A background consolidation worker can summarize eligible chat history into longer-term memory after an idle interval. The GUI exposes memory listing, adding, editing, and deletion.
 
-**Privacy:** the SQLite database lives under `data/` and should remain local. It may contain personal facts and conversation history.
+> [!WARNING]
+> **Privacy:** the SQLite database lives under `data/` and should remain local. It may contain personal facts and conversation history.
 
----
 
-## 6. Emotion and persona layer
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🎭 6. Emotion and persona layer
 
 The persona engine assembles the base system prompt, current conversational mood, relevant memory snippets, and response templates.
 
 The emotion subsystem combines audio-derived signals (including MFCC, pitch, and energy features) with text sentiment when the corresponding optional model assets are available. The current speech-emotion classifier uses a compact NumPy `.npz` artifact; the optional text sentiment classifier uses an int8 ONNX model.
 
-Emotion estimates are heuristic/model outputs and can be wrong. They are used as conversational context, not medical or psychological assessments.
+> [!NOTE]
+> Emotion estimates are heuristic/model outputs and can be wrong. They are used as conversational context, not medical or psychological assessments.
 
 The persona is configured to be warm, playful, affectionate, and supportive while remaining honest that LAX is software. The prompt rules discourage invented experiences, repeated greetings, manipulative behavior, and claims of being human.
 
----
 
-## 7. Allowlisted desktop automation
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🔐 7. Allowlisted desktop automation
 
 Desktop automation is intentionally **rule-first and allowlist-based**. The automation registry attempts deterministic matching for common commands before considering a constrained structured LLM fallback.
 
@@ -275,11 +366,17 @@ Safety controls include:
 - A 15-second confirmation timeout.
 - An audit log under `data/logs/`.
 
-The system does not expose unrestricted shell execution as a general-purpose action. To add a new application, register its exact target in the allowlist and add an intentional command mapping; do not accept arbitrary executable paths from model-generated text.
+> [!IMPORTANT]
+> The system does not expose unrestricted shell execution as a general-purpose action. To add a new application, register its exact target in the allowlist and add an intentional command mapping; do not accept arbitrary executable paths from model-generated text.
 
----
 
-## 8. Desktop GUI and avatar
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🎨 8. Desktop GUI and avatar
 
 The main UI is built with Tkinter and Pillow. It includes:
 - Conversation history and text input.
@@ -294,9 +391,14 @@ The avatar renderer prefers the owner-provided `lax/gui/assets/lax_avatar.gif` f
 
 Avatar artwork is an external asset, not generated by the Python application. The GIF used during local development is personal media and is not committed to the repository.
 
----
 
-## 9. Repository layout
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 📁 9. Repository layout
 
 ```text
 LAX_AI/
@@ -322,9 +424,14 @@ Runtime assets are intentionally kept outside source control:
 - `data/`: logs, voiceprints, temporary enrollment audio, and SQLite memory.
 - `.venv/`: local Python environment.
 
----
 
-## 10. Setup and installation
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🚀 10. Setup and installation
 
 ### Requirements
 
@@ -372,7 +479,8 @@ Model sources:
 - Qwen2.5-0.5B-Instruct GGUF: [Hugging Face model file](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf)
 - Sherpa-ONNX VAD, ASR, KWS, speaker, and Piper model releases: [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases)
 
-**CPU compatibility matters:** the development laptop reports `AVX2 = NO`. Use a non-AVX2 llama.cpp build on that machine. An AVX2-only executable will not run on a CPU without AVX2 support.
+> [!WARNING]
+> **CPU compatibility matters:** the development laptop reports `AVX2 = NO`. Use a non-AVX2 llama.cpp build on that machine. An AVX2-only executable will not run on a CPU without AVX2 support.
 
 ### Generate the wake-word BPE keyword file
 
@@ -402,9 +510,14 @@ python -m lax.main
 
 The first command checks relevant machine/runtime information. The second starts the GUI and worker processes. To shut down cleanly, close the GUI or use the application's normal shutdown path.
 
----
 
-## 11. Configuration reference
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🔧 11. Configuration reference
 
 Most hardware and runtime settings are centralized in `lax/config.toml`.
 
@@ -422,11 +535,17 @@ Most hardware and runtime settings are centralized in `lax/config.toml`.
 | `[automation]` | Allowlist path, speaker verification, risky-action confirmation, file search bounds |
 | `[gui]` | Window dimensions, frame rate, asset directory, avatar timing |
 
-Keep host binding at `127.0.0.1` for the local LLM server. The client validates this restriction to prevent accidentally exposing the inference server on a network interface.
+> [!CAUTION]
+> Keep host binding at `127.0.0.1` for the local LLM server. The client validates this restriction to prevent accidentally exposing the inference server on a network interface.
 
----
 
-## 12. Benchmarking and performance methodology
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 📊 12. Benchmarking and performance methodology
 
 LAX is designed for constrained hardware, so performance should be measured on the actual target system rather than inferred from model file size.
 
@@ -447,11 +566,17 @@ Record at least:
 - Cold-start time and model initialization failures.
 - Whether microphone capture, ASR, speaker verification, TTS, GUI, and automation remain responsive during inference.
 
-No universal latency or memory result is claimed in this README. The values depend on the exact laptop, Windows background load, model build, and optional model assets. Earlier development logs showed memory pressure during some sessions, so profiling and reducing peak RAM remain active engineering concerns.
+> [!NOTE]
+> No universal latency or memory result is claimed in this README. The values depend on the exact laptop, Windows background load, model build, and optional model assets. Earlier development logs showed memory pressure during some sessions, so profiling and reducing peak RAM remain active engineering concerns.
 
----
 
-## 13. Current limitations
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🚧 13. Current limitations
 
 - **Small-model reasoning:** Qwen2.5-0.5B is intentionally compact and can produce repetitive or inaccurate conversational responses.
 - **Speech recognition:** streaming ASR and wake-word detection can misrecognize accents, noisy speech, or a custom phrase.
@@ -461,9 +586,16 @@ No universal latency or memory result is claimed in this README. The values depe
 - **Automation coverage:** only deterministic intents and configured allowlist targets can be executed. A new application or folder must be explicitly registered and tested.
 - **Resource headroom:** a 4 GB Windows machine is tightly constrained. Optional ONNX models and heavy background applications can reduce available memory.
 
-These constraints are documented so that the repository describes what is implemented and what still needs validation, rather than presenting development targets as measured results.
+> [!NOTE]
+> These constraints are documented so that the repository describes what is implemented and what still needs validation, rather than presenting development targets as measured results.
 
-## 14. Security and privacy
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 🔒 14. Security and privacy
 
 - The LLM server is bound to loopback (`127.0.0.1`).
 - Desktop automation is restricted by an explicit allowlist.
@@ -472,14 +604,35 @@ These constraints are documented so that the repository describes what is implem
 - The repository's `.gitignore` excludes `models/`, `data/`, virtual environments, local databases, NumPy voiceprint/weight files, and compiled Python artifacts.
 - Do not commit personal voice recordings, `owner_embedding.npy`, SQLite memory databases, API credentials, or private logs.
 
----
 
-## 15. Project status
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 📌 15. Project status
 
 LAX is an actively developed personal engineering project. Core local inference, worker-process orchestration, microphone capture, streaming ASR, speaker enrollment/verification, Piper TTS, SQLite memory, a Tkinter GUI, and allowlisted Windows actions are implemented. Individual features should still be validated on the machine where the project is run; the limitations above are part of the current engineering scope.
 
+<div align="center">
+
 **The main objective remains unchanged: build an AI system that fits the laptop I own, understand every layer of its runtime, and improve it without depending on cloud compute or paid APIs.**
 
-## License
+</div>
+
+<p align="right"><a href="#top">⬆️ back to top</a></p>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:00c6ff,100:7f52ff&height=3&section=header" width="100%" alt=""/>
+</div>
+
+## 📄 License
 
 See [LICENSE](LICENSE).
+
+<br/>
+
+<div align="center">
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:2c5364,50:203a43,100:0f2027&height=120&section=footer" width="100%" alt=""/>
+</div>
